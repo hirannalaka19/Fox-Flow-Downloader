@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>FoX Google Flow Easy</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- Header -->
+  <header class="header">
+    <div class="logo">
+      <img src="../icons/logo-mark.png" alt="" class="logo-img">
+      <span class="logo-text">
+        <span class="logo-name">FoX</span>
+        <span class="logo-sub">Google Flow Easy</span>
+      </span>
+    </div>
+    <div class="header-right">
+      <div class="today-pill" id="today-pill" data-i18n-title="today_hint" title="Generated today">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6">
+          <polyline points="20 6 9 17 4 12"/>
+        </svg>
+        <span id="today-stat">0</span>
+      </div>
+      <div class="lang-select" id="lang-select">
+        <button class="lang-btn" id="lang-btn" title="Language">
+          <span class="lang-flag" id="lang-flag"></span>
+          <span class="lang-label" id="lang-label" data-i18n="lang_label">Language</span>
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6,9 12,15 18,9"/></svg>
+        </button>
+        <div class="lang-menu" id="lang-menu"></div>
+      </div>
+      <div class="status-badge">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-text" id="status-text" data-i18n="status_ready">Ready</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Sekme çubuğu (sabit — scroll ile gelmez) -->
+  <div class="tabbar" id="tabbar">
+    <button class="tab active" data-tab="control" type="button"><span data-i18n="tab_control">Text→Image</span></button>
+    <button class="tab" data-tab="queue" type="button"><span data-i18n="tab_queue">Queue</span></button>
+    <button class="tab" data-tab="library" type="button"><span data-i18n="tab_library">Library</span></button>
+    <button class="tab" data-tab="logs" type="button"><span data-i18n="tab_logs">Logs</span><span class="tab-badge" id="logs-err-badge" style="display:none">0</span></button>
+  </div>
+
+  <!-- Body -->
+  <main class="body">
+
+
+    <!-- Bağlantı -->
+    <div class="conn-card" id="conn-card">
+      <div class="conn-icon" id="conn-icon"></div>
+      <div class="conn-info">
+        <div class="conn-title" id="conn-title" data-i18n="conn_searching">Aranıyor...</div>
+        <div class="conn-sub"   id="conn-sub"></div>
+      </div>
+      <button class="conn-btn" id="conn-btn" data-i18n="conn_open_btn" style="display:none">Aç</button>
+    </div>
+
+    <div id="notif-wrap"></div>
+
+    <!-- ════ CONTROL sekmesi ════ -->
+    <div class="tab-panel active" data-panel="control">
+
+    <!-- Bilgi Kartı (temiz proje) — en üstte -->
+    <div class="info-card info-top">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+        <line x1="12" y1="11" x2="12" y2="16"/>
+        <line x1="9.5" y1="13.5" x2="14.5" y2="13.5"/>
+      </svg>
+      <span data-i18n-html="info_fresh_project"><strong>Temiz proje önerisi:</strong> Her akışı yeni ve boş bir <strong>Google Flow</strong> projesinde başlatmanız en sağlıklı sonucu verir.</span>
+    </div>
+
+    <!-- Bilgi Kartı (tüm kartları oku) — kırmızı, dikkat çekici -->
+    <div class="info-card info-read">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+      </svg>
+      <span data-i18n-html="info_read_cards"><strong>Önemli:</strong> Eklentinin en sağlıklı şekilde çalışması için ilerlerken eklenti içindeki <strong>tüm bilgi kartlarını okuyun.</strong></span>
+    </div>
+
+    <!-- Generation settings, read live from Flow -->
+    <section class="fold open" data-fold="setup">
+      <div class="fold-head">
+        <button class="fold-btn" type="button" aria-expanded="true">
+          <svg class="fold-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="9 18 15 12 9 6"/></svg>
+          <span class="fold-title" data-i18n="fold_setup">SETUP</span>
+          <span class="fold-sum" data-sum="setup"></span>
+        </button>
+      </div>
+      <div class="fold-body">
+    <div class="card gen-card" id="gen-card">
+      <div class="card-head">
+        <div class="card-title" data-i18n="card_gensettings">ÜRETİM AYARLARI</div>
+      </div>
+
+      <div class="gen-field">
+        <div class="gen-label" data-i18n="label_model">MODEL</div>
+        <div class="gen-select-wrap">
+          <select id="gen-model" class="gen-select"><option value="">—</option></select>
+        </div>
+      </div>
+
+      <div class="gen-field">
+        <div class="gen-label" data-i18n="label_aspect">ORAN</div>
+        <div class="seg seg-wrap" id="gen-aspect-group"></div>
+      </div>
+
+      <div class="gen-field">
+        <div class="gen-label" data-i18n="label_count">ADET</div>
+        <div class="seg seg-wrap" id="gen-count-group"></div>
+      </div>
+    </div>
+      </div>
+    </section>
+
+    <!-- Reference images -->
+    <section class="fold" data-fold="reference">
+      <div class="fold-head">
+        <button class="fold-btn" type="button" aria-expanded="false">
+          <svg class="fold-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="9 18 15 12 9 6"/></svg>
+          <span class="fold-title" data-i18n="fold_reference">REFERENCE</span>
+          <span class="fold-sum" data-sum="reference"></span>
+        </button>
+      </div>
+      <div class="fold-body">
+    <div class="card ref-card">
+      <div class="card-head">
+        <div class="card-title" data-i18n="card_reference">REFERANS</div>
+        <span class="card-meta" id="ref-meta"></span>
+      </div>
+
+      <div class="seg" id="ref-mode-group">
+        <button class="seg-btn active" data-refmode="shared" data-i18n="ref_mode_shared">Ortak Referans</button>
+        <button class="seg-btn" data-refmode="map" data-i18n="ref_mode_map">Prompt Başına Eşle</button>
+      </div>
+
+      <!-- Shared (ortak) panel -->
+      <div id="ref-shared-panel">
+        <div class="ref-grid" id="shared-ref-grid"></div>
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span data-i18n-html="ref_shared_hint">Buradaki referanslar <strong>her prompt'a</strong> eklenir. En fazla 10 görsel.</span>
+        </div>
+      </div>
+
+      <!-- Map (prompt başına) panel -->
+      <div id="ref-map-panel" style="display:none">
+        <button class="btn-block" id="btn-open-map" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+            <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
+          </svg>
+          <span data-i18n="ref_mode_map">Prompt Başına Eşle</span>
+        </button>
+        <div class="map-summary" id="map-summary"></div>
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span data-i18n-html="ref_map_hint">Her prompt'a <strong>Library</strong>'den ayrı referans atayın. Önce Library'ye görsel + tag ekleyin.</span>
+        </div>
+      </div>
+    </div>
+      </div>
+    </section>
+
+    <!-- Auto-download settings -->
+    <section class="fold" data-fold="download">
+      <div class="fold-head">
+        <button class="fold-btn" type="button" aria-expanded="false">
+          <svg class="fold-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="9 18 15 12 9 6"/></svg>
+          <span class="fold-title" data-i18n="fold_download">DOWNLOAD</span>
+          <span class="fold-sum" data-sum="download"></span>
+        </button>
+        <label class="toggle toggle-lg">
+          <input type="checkbox" id="chk-download">
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+      </div>
+      <div class="fold-body">
+    <div class="card dl-card">
+      <div class="card-head">
+        <div class="card-title dl-title" data-i18n="card_autodownload">OTO İNDİRME</div>
+      </div>
+      <!-- Kalite seçimi: HER ZAMAN görünür (oto indirme + "sonradan indir" ortak kullanır) -->
+      <div class="dl-row">
+        <span class="field-label" data-i18n="label_quality">Quality</span>
+        <div class="quality-chips" id="img-quality-group">
+          <button class="qchip active" data-q="1k">1K</button>
+          <button class="qchip" data-q="2k">2K</button>
+          <button class="qchip" data-q="4k">4K</button>
+        </div>
+      </div>
+      <div id="dl-opts" style="display:none">
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span data-i18n-html="info_download">İndirilenlerin doğru sırada olması için bir görselin indirilmesi <strong>tamamlandıktan sonra</strong> diğerine geçilir. <strong>Yüksek çözünürlükte</strong> indirecekseniz (görselde 2K/4K, videoda 1080p), numaralandırmanın en sağlıklı çalışması için üretim bittikten sonra aşağıdaki <strong>"Sonradan indir"</strong> ile toplu indirmenizi öneririz.</span>
+        </div>
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <line x1="8" y1="21" x2="16" y2="21"/>
+            <line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+          <span data-i18n-html="info_visible">İndirme yalnızca <strong>Flow sekmesi ekranda görünürken</strong> çalışır. Çift ekranda Flow'u diğer ekrana alın; tek ekranda pencereleri küçültüp Flow'u görünür bırakın; kesintisiz devam eder.</span>
+        </div>
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            <line x1="11" y1="8" x2="11" y2="14"/>
+            <line x1="8" y1="11" x2="14" y2="11"/>
+          </svg>
+          <span data-i18n-html="info_autozoom">Oto indirme açıkken akış başlatıldığında sayfa yakınlığı geçici olarak <strong>%33'e</strong> çekilir. Bunun sebebi, üretilen tüm görsellerin aynı anda ekrana sığması ve indirme sırasının <strong>asla karışmamasıdır</strong>. İndirme tamamlandığında veya durdurulduğunda yakınlık otomatik olarak <strong>%100'e</strong> geri döner.</span>
+        </div>
+      </div>
+      <!-- Oto indirme aktifken: tek başına durdurma (üretim bitince Durdur/Duraklat kaybolur) -->
+      <button class="btn-stop-autodl" id="btn-stop-autodl" type="button" style="display:none">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+        <span data-i18n="btn_stop_autodl">Oto indirmeyi durdur</span>
+      </button>
+    </div>
+      </div>
+    </section>
+
+    <!-- Manual download of already-generated media -->
+    <section class="fold" data-fold="later">
+      <div class="fold-head">
+        <button class="fold-btn" type="button" aria-expanded="false">
+          <svg class="fold-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="9 18 15 12 9 6"/></svg>
+          <span class="fold-title" data-i18n="fold_later">DOWNLOAD LATER</span>
+          <span class="fold-sum" data-sum="later"></span>
+        </button>
+      </div>
+      <div class="fold-body">
+    <div class="card dl-later-card">
+      <div class="card-head">
+        <div class="card-title dl-later-title" data-i18n="card_download_later">SONRADAN İNDİR</div>
+      </div>
+      <button class="btn-download-later" id="btn-download-later" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span data-i18n="btn_download_later">Üretilenleri indir (seçili çözünürlükle)</span>
+      </button>
+      <div class="info-card info-warn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span data-i18n-html="info_download_later">Bu butona basmadan önce galeriyi <strong>en alta kadar</strong> kaydırın — ilk indirilmesi gereken görsel/video ekranda görünür olmalı. Sonra yukarıda <strong>seçili çözünürlükle</strong>, en eskiden başlayıp sırayla, doğru numaralandırmayla indirir.</span>
+      </div>
+    </div>
+      </div>
+    </section>
+
+    <!-- Prompt Listesi -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title" data-i18n="card_prompts">PROMPT LİSTESİ</div>
+        <div class="card-head-right">
+          <button class="txt-upload-btn" id="btn-prompt-upload" type="button" data-i18n-title="prompt_upload_txt" title="Upload .txt">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="12" y1="18" x2="12" y2="12"/>
+              <polyline points="9 15 12 12 15 15"/>
+            </svg>
+            <span data-i18n="prompt_upload_label">.txt</span>
+          </button>
+          <span class="card-meta"><span id="line-count">0</span> <span data-i18n="lines_suffix">satır</span></span>
+        </div>
+        <input type="file" id="prompt-file-input" accept=".txt,text/plain" style="display:none">
+      </div>
+      <textarea id="prompt-input" class="prompt-box" data-i18n-ph="prompt_placeholder"
+        placeholder="Her satıra bir prompt yazın...
+
+A breathtaking sunset over ocean waves
+A futuristic city at night with neon lights
+Portrait of an ancient wizard"></textarea>
+      <div class="info-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span data-i18n-html="info_prompts">Her satır <strong>ayrı bir prompt</strong> olarak algılanır. Her satıra <strong>1 prompt</strong> gelecek şekilde girin.</span>
+      </div>
+      <div class="info-card">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+          <path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-7.2-7.2a2 2 0 0 1-.6-1.4V4a1 1 0 0 1 1-1h8a2 2 0 0 1 1.4.6l7.4 7.4a2 2 0 0 1 0 2.8z"/>
+          <circle cx="7.5" cy="7.5" r="1.2"/>
+        </svg>
+        <span data-i18n-html="info_labels">Begin a line with <strong>1.1 ||</strong> to name that file yourself. What comes before <strong>||</strong> becomes the file name; only the text after it is sent to Flow.</span>
+      </div>
+      <div class="name-preview" id="name-preview"></div>
+    </div>
+
+    <!-- Wait time between prompts -->
+    <section class="fold" data-fold="timing">
+      <div class="fold-head">
+        <button class="fold-btn" type="button" aria-expanded="false">
+          <svg class="fold-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="9 18 15 12 9 6"/></svg>
+          <span class="fold-title" data-i18n="fold_timing">TIMING</span>
+          <span class="fold-sum" data-sum="timing"></span>
+        </button>
+      </div>
+      <div class="fold-body">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title" data-i18n="card_interval">BEKLEME SÜRESİ</div>
+        <span class="card-meta" data-i18n="interval_meta">Promptlar arası</span>
+      </div>
+      <div class="interval-row">
+        <button class="interval-step" id="btn-minus">−</button>
+        <div class="interval-display">
+          <input type="number" id="interval-input" value="1" min="1" max="300">
+          <span class="interval-unit" data-i18n="seconds">saniye</span>
+        </div>
+        <button class="interval-step" id="btn-plus">+</button>
+      </div>
+      <div class="quick-chips">
+        <button class="qchip active" data-s="1">1s</button>
+        <button class="qchip" data-s="30">30s</button>
+        <button class="qchip" data-s="60">1dk</button>
+        <button class="qchip" data-s="90">90s</button>
+        <button class="qchip" data-s="120">2dk</button>
+      </div>
+      <!-- "Olağan dışı etkinlik" hatası bilgi kartı (kırmızı) -->
+      <div class="info-card info-read">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span data-i18n-html="info_unusual_activity">Google'da <strong>"olağan dışı etkinlik algılandı"</strong> uyarısı alırsanız bu <strong>eklentiden kaynaklanmaz</strong>; Google'ın Chrome üzerindeki güvenlik kontrolüdür. Bu uyarı <strong>Chrome</strong> tarayıcısında çok daha sık görülür. Kesin çözüm için <strong>Microsoft Edge</strong> tarayıcısına geçmenizi öneririz; eklenti Edge'de sorunsuz çalışır ve bu uyarı neredeyse hiç çıkmaz.</span>
+      </div>
+    </div>
+      </div>
+    </section>
+
+    <!-- İlerleme -->
+    <div class="prog-card" id="prog-card" style="display:none">
+      <div class="prog-head">
+        <div class="prog-label">
+          <span class="prog-pulse" id="prog-pulse"></span>
+          <span data-i18n="card_progress">İLERLEME</span>
+        </div>
+        <span class="prog-frac" id="prog-frac">0 / 0</span>
+      </div>
+      <div class="prog-track"><div class="prog-fill" id="prog-fill" style="width:0%"></div></div>
+      <div class="prog-current" id="prog-current"></div>
+      <div class="prog-times">
+        <div class="prog-time">
+          <span class="prog-time-lbl" data-i18n="prog_elapsed">Elapsed</span>
+          <span class="prog-time-val" id="prog-elapsed">0:00</span>
+        </div>
+        <div class="prog-time">
+          <span class="prog-time-lbl" data-i18n="prog_remaining">Remaining</span>
+          <span class="prog-time-val accent" id="prog-remain">—</span>
+        </div>
+        <div class="prog-time">
+          <span class="prog-time-lbl" id="prog-rate-lbl">Per image</span>
+          <span class="prog-time-val" id="prog-rate">—</span>
+        </div>
+      </div>
+      <div class="prog-eta"     id="prog-eta"></div>
+    </div>
+
+    <!-- Local build note -->
+    <div class="support-note">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      </svg>
+      <span data-i18n="local_note">Runs entirely on your computer. No account, no tracking.</span>
+    </div>
+
+    </div><!-- /CONTROL -->
+
+    <!-- ════ QUEUE sekmesi ════ -->
+    <div class="tab-panel" data-panel="queue">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title" data-i18n="card_queue">PROMPT KUYRUĞU</div>
+          <div class="lib-head-btns">
+            <div class="queue-summary" id="queue-summary"></div>
+            <button class="lib-clear-btn" id="btn-queue-clear" type="button" style="display:none">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+              <span data-i18n="queue_clear_all">Temizle</span>
+            </button>
+          </div>
+        </div>
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span data-i18n="info_queue">Her prompt'un durumu: sırada, gönderiliyor, gönderildi (yeşil) veya atlandı (kırmızı).</span>
+        </div>
+        <div class="queue-list" id="queue-list"></div>
+      </div>
+    </div><!-- /QUEUE -->
+
+    <!-- ════ LIBRARY sekmesi ════ -->
+    <div class="tab-panel" data-panel="library">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title" data-i18n="card_library">LIBRARY</div>
+          <div class="lib-head-btns">
+            <button class="lib-clear-btn" id="btn-lib-clear" type="button" style="display:none">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+              <span data-i18n="lib_clear_all">Tümünü Temizle</span>
+            </button>
+            <button class="lib-upload-btn" id="btn-lib-upload" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21,15 16,10 5,21"/>
+              </svg>
+              <span data-i18n="lib_upload">Yükle</span>
+            </button>
+          </div>
+        </div>
+        <input type="file" id="lib-file-input" accept="image/*" multiple style="display:none">
+        <div class="lib-grid" id="lib-grid"></div>
+        <div class="info-card">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>
+          </svg>
+          <span data-i18n-html="lib_hint">Her görselin altına <strong>tag</strong> yazın (ör. <code>@hero</code>, <code>cat</code>). Map ekranında <strong>Auto-Tag</strong> bu tag'leri promptlarda arar.</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════ LOGS sekmesi ════ -->
+    <div class="tab-panel" data-panel="logs">
+      <div class="card">
+        <div class="card-head">
+          <div class="logs-filters">
+            <button class="logs-filter active" data-logf="all" type="button"><span data-i18n="logs_all">All</span> <b id="logs-count-all">0</b></button>
+            <button class="logs-filter" data-logf="errors" type="button"><span data-i18n="logs_errors">Errors</span> <b id="logs-count-err">0</b></button>
+            <button class="logs-filter" data-logf="activity" type="button"><span data-i18n="logs_activity">Activity</span> <b id="logs-count-act">0</b></button>
+          </div>
+          <div class="logs-actions">
+            <button class="btn-dl-all" id="btn-download-all" type="button" style="display:none">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="gallery_download_all">Tümünü İndir</span>
+            </button>
+            <button class="logs-act" id="logs-copy" type="button" data-i18n-title="logs_copy" title="Copy">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <button class="logs-act" id="logs-clear" type="button" data-i18n-title="logs_clear" title="Clear">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+            </button>
+          </div>
+        </div>
+        <input type="text" class="logs-search" id="logs-search" data-i18n-ph="logs_search" placeholder="Search logs...">
+        <div class="logs-list" id="logs-list"></div>
+        <div class="gallery-empty" id="logs-empty" data-i18n="logs_empty">Henüz kayıt yok.</div>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div id="footer-idle">
+      <button class="btn-start" id="btn-start" disabled>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5,3 19,12 5,21"/></svg>
+        <span data-i18n="btn_start">Akışı Başlat</span>
+      </button>
+    </div>
+    <div id="footer-running" style="display:none" class="footer-duo">
+      <button class="btn-pause" id="btn-pause">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+        <span>Duraklat</span>
+      </button>
+      <button class="btn-stop" id="btn-stop">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+        <span data-i18n="btn_stop">Durdur</span>
+      </button>
+    </div>
+  </footer>
+
+</div>
+
+<!-- Map per Prompt modalı -->
+<div class="modal-overlay" id="map-overlay" style="display:none">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-title" data-i18n="map_title">Referansları Promptlara Eşle</div>
+      <button class="modal-close" id="map-close-x" type="button" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-tools">
+      <button class="modal-tool" id="map-autotag" type="button">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.4 7.4H22l-6 4.6 2.3 7.4-6.3-4.6L5.7 21 8 14 2 9.4h7.6z"/></svg>
+        <span data-i18n="map_autotag">Auto-Tag</span>
+      </button>
+      <button class="modal-tool danger" id="map-clear" type="button">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+        <span data-i18n="map_clear">Temizle</span>
+      </button>
+      <span class="map-count" id="map-count"></span>
+    </div>
+    <div class="modal-body" id="map-rows"></div>
+    <div class="modal-foot">
+      <button class="btn-ghost" id="map-cancel" type="button" data-i18n="map_cancel">İptal</button>
+      <button class="btn-primary" id="map-save" type="button" data-i18n="map_save">Eşlemeyi Kaydet</button>
+    </div>
+  </div>
+</div>
+
+<!-- Library seçici (map satırı için) -->
+<div class="modal-overlay" id="libpick-overlay" style="display:none">
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <div class="modal-title" data-i18n="libpick_title">Library'den Seç</div>
+      <button class="modal-close" id="libpick-close-x" type="button" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body libpick-body" id="libpick-grid"></div>
+  </div>
+</div>
+
+<script src="i18n.js"></script>
+<script src="sidepanel.js"></script>
+<script src="folds.js"></script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "FoX Google Flow Easy",
+  "version": "1.6.0",
+  "description": "Batch-automate Google Flow image generation: queue prompts, name each output yourself with 1.1 || your prompt, and auto-download every result.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "notifications",
+    "alarms",
+    "scripting",
+    "sidePanel",
+    "downloads"
+  ],
+  "host_permissions": [
+    "*://labs.google/*",
+    "*://*.labs.google/*",
+    "*://flow.google.com/*"
+  ],
+  "action": {
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_title": "FoX Google Flow Easy"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://labs.google/*",
+        "*://*.labs.google/*",
+        "*://flow.google.com/*"
+      ],
+      "js": [
+        "content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background/background.js"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

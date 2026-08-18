@@ -1,0 +1,14 @@
+# The pristine third-party extension this build was derived from. Kept on disk
+# for diffing, never committed — it is the original author's code, not ours.
+reference/
+
+# OS / editor noise
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+*.swp
+
+# Python bytecode from tools/
+__pycache__/
+*.pyc
