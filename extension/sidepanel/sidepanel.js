@@ -411,7 +411,10 @@ function renderDynamic(state) {
 
     if (shown === 'running') {
       dot.className      = 'status-dot running';
-      stText.textContent = t('status_running');
+      // Son prompt GÖNDERİLDİ ama koşu bitmedi: arka uç eksik üretim/indirme var mı diye
+      // bakıyor ve eksikleri onarıyor. Bu evre bittiğinde durum "Tamamlandı"ya döner ve
+      // saat durur — o yüzden burada ayrı bir metin gösterilir ("bitti" sanılmasın).
+      stText.textContent = state.phase === 'repair' ? t('status_repairing') : t('status_running');
       pulse.classList.add('on');
       setPauseBtn(btnPause, 'pause');
     } else {
@@ -580,12 +583,20 @@ function updateClock(st) {
 
 function renderProgress(state) {
   if (!state?.prompts) return;
-  const total = state.prompts.length, done = state.currentIndex;
+  // The bar counts what the run is actually waiting for. With auto-download on
+  // that is FINISHED FILES, not prompts submitted — sending the last prompt is
+  // nowhere near done, and a bar that hit 100% there was the reason a run looked
+  // finished while images were still generating and downloading.
+  const u     = runUnits(state);
+  const total = u.total;
+  const done  = Math.min(u.done, total);
   const pct   = total > 0 ? (done / total) * 100 : 0;
   document.getElementById('prog-frac').textContent    = `${done} / ${total}`;
   document.getElementById('prog-fill').style.width    = pct + '%';
   document.getElementById('prog-current').textContent =
-    (state.status !== 'completed' && state.currentPrompt) ? `→ ${state.currentPrompt}` : '';
+    state.phase === 'repair'
+      ? (state.repairMissing ? t('prog_repair').replace('{n}', state.repairMissing) : t('prog_verifying'))
+      : ((state.status !== 'completed' && state.currentPrompt) ? `→ ${state.currentPrompt}` : '');
   // The old estimate here was (remaining prompts x wait interval), which
   // ignored how long generating and downloading actually take. The run clock
   // measures both instead.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FoX Google Flow Easy",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Batch-automate Google Flow image generation: queue prompts, name each output yourself with 1.1 || your prompt, and auto-download every result.",
   "permissions": [
     "storage",

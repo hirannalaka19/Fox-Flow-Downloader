@@ -42,7 +42,10 @@ Pin it to the toolbar. Clicking the icon opens the side panel.
 6. Press **Start Flow**.
 
 While it runs, the **PROGRESS** card shows how long the run has taken, how much
-is left, and roughly when it will finish.
+is left, and roughly when it will finish. After the last prompt is sent it says
+**Finishing up** while it checks that every image was generated and downloaded,
+retrying whatever is missing; only then does it say **Completed** and stop the
+clock.
 
 Files land in your Downloads folder under `FoX-YYYYMMDD-HHMMSS/`.
 
@@ -161,7 +164,49 @@ Details worth knowing:
   towards 72.
 - With auto-download off there are no files to time, so it falls back to prompts
   submitted and the label changes to **Per prompt**. That figure is less
-  meaningful, because generation continues after the last prompt is sent.
+  meaningful, because a submitted prompt is not a finished image — the run
+  itself still waits for generation to settle before it ends (see below).
+
+### Finishing: a run ends when every file is on disk
+
+A run used to be called **Completed** the moment the last prompt was *sent* —
+while images were still generating and files were still downloading. The clock
+froze there too, so the reported batch time was short and anything that went
+wrong on the way stayed missing.
+
+Now the last prompt only ends the *sending* phase. The panel switches to
+**Finishing up** and the engine:
+
+1. waits for generating and downloading to go quiet;
+2. compares what the run **should** have produced — every prompt × every image
+   per prompt — against what is really in the download folder, asking the
+   browser's own download records rather than trusting that a click worked;
+3. repairs what is missing:
+   - **an image that never generated** (Flow showed an error card instead of a
+     picture, or the prompt could not be submitted) → the prompt is **sent
+     again**, and the new image is saved under the number the missing one had,
+     so `2.1` is still `2.1`;
+   - **an image that generated but never downloaded** (the trigger did nothing,
+     an upscale was refused, the transfer was interrupted) → it is
+     **downloaded again**, keeping its original number;
+4. re-checks, and only when nothing is missing does it say **Completed** and
+   stop the clock.
+
+Details worth knowing:
+
+- Each prompt is regenerated at most **3 times** and each file re-downloaded at
+  most **3 times**. If something truly cannot be produced, the run still ends —
+  honestly: `Finished — 23/24 files generated and downloaded (1 could not be
+  recovered)`, with the failed file named in the log.
+- Retrying a prompt that asks for several images per prompt can produce more
+  images than were missing. The **extra ones are skipped**, so the retry never
+  adds a duplicate or a stray number to the folder.
+- The progress bar counts **finished files**, not prompts submitted, so it can
+  no longer read 100% while images are still on their way.
+- Stopping auto-download during this phase ends it: if you turned downloading
+  off yourself, the run finishes without chasing the remaining files.
+- With auto-download off there is nothing on disk to check, so only generation
+  is verified — a prompt that produced no image is still sent again.
 
 ### Interface
 - New FoX identity: geometric fox mark, warm orange accent, new header.

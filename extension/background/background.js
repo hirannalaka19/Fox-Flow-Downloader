@@ -4,7 +4,7 @@
 // Konsolda iki FARKLI id görürsen iki SW örneği var demektir (reload sırasında
 // eski+yeni birlikte yaşamış). Yeni kodun aktif olduğunu da bu satır doğrular.
 const SW_ID = Math.random().toString(36).slice(2, 7);
-const AF_BUILD = 'upload-settle-fast-v123'; // start/bulk loglarına yazılır → LevelDB'den aktif sürüm doğrulanabilir
+const AF_BUILD = 'finish-verify-v124'; // start/bulk loglarına yazılır → LevelDB'den aktif sürüm doğrulanabilir
 console.log('[FoX] SW yüklendi — build:' + AF_BUILD + ' | SW_ID=' + SW_ID);
 
 // Side panel SEKMEYE ÖZEL: ikona hangi sekmede tıklandıysa panel YALNIZ o sekmede açılır;
@@ -585,6 +585,17 @@ async function handleStart(msg) {
                       // akışlar arası taşınır; aynı projedeki eski referanslar da tanınır
     dlBaseline: null, // ilk inen görselden önceki failed sayısı (leading-baseline → ilk inen 0001)
     dlDone: 0,   // gerçekten inen dosya sayısı (yalnızca bilgi/log)
+    // ── v124 BİTİRME DOĞRULAMASI (onarım fazı) ──
+    dlSavedSlots: {},   // slot → dosya adı: GERÇEKTEN diske inen çıktılar (indirme 'complete')
+    dlSurplusKeys: {},  // yeniden üretimden gelen FAZLA çıktı → indirilmez, slot tüketmez
+    regenTried: {},     // promptIdx → kaç kez yeniden üretildi (REGEN_MAX ile sınırlı)
+    redlTried: {},      // slot → kaç kez yeniden indirildi (REDL_MAX ile sınırlı)
+    regenQueueSlots: [],// yeniden üretim için REZERVE numara slotları (FIFO, sıralı)
+    regenSeenIds: {},   // yeniden üretimden ÖNCE bilinen medya kimlikleri (rezerve slot yalnız yeni medyaya)
+    repairWaitKeys: [], // onarım için serbest bırakılan tile anahtarları (işlenmesi beklenir)
+    sweepTried: 0,      // "üretildi ama inmedi" süpürmesi kaç kez yapıldı (en fazla 2)
+    repairMissing: 0,   // panelde gösterilen eksik dosya sayısı (onarım fazında)
+    phase: 'generating',// 'generating' | 'repair' | '' — panel durum metni bundan türetilir
     dlFolder: makeDownloadFolder(), // her YENİ akışta benzersiz klasör (saat dahil)
     logs: [],            // {t, kind, msg} olay akışı (Logs sekmesi)
     gallery: [],         // prompt başına çıktı durumları (Gallery sekmesi)
@@ -982,7 +993,12 @@ async function runAutomationInner() {
     }
 
     if (state.status === 'running' && state.currentIndex >= state.prompts.length) {
-      await complete();
+      // TÜM PROMPTLAR GÖNDERİLDİ — ama koşu HENÜZ BİTMEDİ. Önce her çıktının gerçekten
+      // üretildiğini ve (oto indirme açıksa) diskte olduğunu doğrula; eksik varsa
+      // yeniden üret / yeniden indir. complete() ancak ondan sonra çağrılır → panel
+      // "Tamamlandı" demeden ve saat durmadan önce iş GERÇEKTEN biter.
+      await verifyAndRepair(tabId, framesMode);
+      if (state.status === 'running') await complete();
     }
   } catch (e) {
     console.error('[FoX] runAutomation error:', e);
@@ -2496,6 +2512,7 @@ async function downloadPipeline(manual = false) {
       dlCancel = false;
       state.bulkDownloading = true; // sidepanel butonu "Durdur"a döner
       state.dlDoneKeys = {}; state.dlFailedKeys = {}; state.dlRefKeys = {}; state.dlBaseline = null; state.dlDone = 0; state.dlFolder = makeDownloadFolder();
+      state.dlSavedSlots = {}; state.dlSurplusKeys = {}; // v124: taze klasör → indirilen-dosya kaydı da sıfırlanır
       await persist(); broadcast();
       logEvent('start', 'Bulk download started — ' + state.dlFolder + ' | ' + AF_BUILD);
     } catch (e) {
@@ -2670,6 +2687,7 @@ async function downloadPipeline(manual = false) {
       if (!state.dlDoneKeys)   state.dlDoneKeys = {};
       if (!state.dlFailedKeys) state.dlFailedKeys = {};
       if (!state.dlRefKeys)    state.dlRefKeys = {};
+      if (!state.dlSurplusKeys) state.dlSurplusKeys = {}; // v124: onarımdan gelen fazla çıktılar
       // KARARLI KİMLİK: Flow medya URL'i `?name=XXX` taşır; XXX KALICI ve BENZERSİZ medya
       // kimliğidir. URL'in gerisi (redirect token / yüklenme durumu) tarama arasında
       // DEĞİŞEBİLİR → tam URL'i anahtar yaparsak aynı tile "yeni" sanılıp İKİ KEZ sayılır,
@@ -2748,7 +2766,8 @@ async function downloadPipeline(manual = false) {
         // Sonuçlanmış (inen VEYA kalıcı başarısız) → atla. Kimlik = görsel URL'i (key);
         // görsellerde kararlıdır. (Konum-bazlı atlama YOK: manuel indirme galeriyi
         // kaydırdığından viewport konumları değişir ve yanlış tile atlanırdı.)
-        if (state.dlDoneKeys[k] || state.dlFailedKeys[k] || (state.dlRefKeys && state.dlRefKeys[k])) continue;
+        if (state.dlDoneKeys[k] || state.dlFailedKeys[k] || (state.dlRefKeys && state.dlRefKeys[k]) ||
+            (state.dlSurplusKeys && state.dlSurplusKeys[k])) continue;
         // VİDEO MODU — OLUŞTUKÇA İNDİR (v107): en eski TAMAMLANMIŞ tile seçilir; üretiliyor/
         // başarısız tile BEKLENMEZ (eskiden en eski işlenmemişte sıra bekleniyordu → kuyruktaki
         // tek yavaş video tüm indirmeyi durduruyordu: "15-20 üretildi, 5. anca indi").
@@ -2845,6 +2864,33 @@ async function downloadPipeline(manual = false) {
         continue;
       }
 
+      // v124 ONARIM — FAZLA ÇIKTI: eksik bir dosya için prompt yeniden gönderildiğinde Flow
+      // o promptun ADEDİ kadar çıktı üretir (adet 2 iken 1 dosya eksikse 2 yeni görsel gelir).
+      // Rezerve slot(lar) dolduktan sonra gelen fazlalık İNDİRİLMEZ: numarası olmadığı için
+      // ya var olan bir dosyanın adını çakıştırır ya da sıranın sonuna sahte bir numara
+      // eklerdi. Yalnız ONARIM fazında ve yalnız yeniden üretimden SONRA doğan medya için
+      // (regenSeenIds) çalışır → normal akış birebir eskisi gibi.
+      if (!manual && state.phase === 'repair' && tile.state === 'complete' && sidMap &&
+          Object.keys(state.regenTried || {}).length > 0 &&   // fazlalık ancak yeniden ÜRETİMDEN doğar
+          !Object.prototype.hasOwnProperty.call(state.dlNumMap || {}, sidMap) &&
+          !(state.regenSeenIds && state.regenSeenIds[sidMap])) {
+        const cntR = state.dlSequential ? 1 : Math.max(1, (state.genSettings && state.genSettings.count) || 1);
+        let want = -1;
+        if (mappedPi >= 0) {
+          const slot = mappedSlotFor(sidMap, mappedPi, cntR, state.dlNumMap);
+          const taken = Object.keys(state.dlNumMap || {}).some(kk => kk !== sidMap && state.dlNumMap[kk] === slot);
+          if (!taken) want = slot;
+        } else if ((state.regenQueueSlots || []).length) {
+          want = state.regenQueueSlots[0];
+        }
+        if (want < 0) {
+          state.dlSurplusKeys[key] = true; await persist();
+          console.log('[FoX][DL] tile', idx, 'onarımdan gelen FAZLA çıktı → indirilmiyor (numarası yok)');
+          logEvent('download', 'Extra output from a retry — skipped (its file is already complete)');
+          continue;
+        }
+      }
+
       // 3) Hâlâ üretiliyor (%) VEYA GEÇİCİ uyarı (throttle: "olağan dışı/yoğun" — tile SONRA
       //    tamamlanır) → BEKLE, asla atlama (sıra korunur; takılma guard'lı). v1.1.1 davranışı:
       //    yüklenen/işlenen tile beklenir, yalnız GERÇEK hatalı (genuine) hızlı geçilir.
@@ -2904,6 +2950,10 @@ async function downloadPipeline(manual = false) {
         const reason = tile.state === 'failed' ? 'BAŞARISIZ (politika/içerik — kalıcı)' : tile.state;
         console.log('[FoX][DL] tile', idx, 'kalıcı', reason, '→ atlanıyor (slot', genIdx, 'tüketildi)');
         state.dlFailedKeys[key] = true; trigFail = 0; skipSeen = 0; await persist();
+        // v124: bu çıktı ÜRETİLEMEDİ → dosyası da inmeyecek. Koşu sonundaki doğrulama
+        // eksiği görüp promptu yeniden gönderecek; kullanıcı Logs'ta neden olduğunu görsün.
+        if (!manual && tile.state === 'failed')
+          logEvent('failed', 'An output failed to generate — it will be regenerated and downloaded before the run finishes');
         continue;
       }
       skipSeen = 0;
@@ -3102,6 +3152,20 @@ async function downloadPipeline(manual = false) {
       }
       // (lastNumIdx yalnız BAŞARILI tetikte ilerletilir — aşağıda; yoksa aynı tile'ın
       //  yeniden denemeleri numarayı her turda +1 kaydırırdı.)
+      // ── v124 ONARIM — REZERVE SLOT ────────────────────────────────────────────
+      // Üretilemeyen bir çıktı için prompt yeniden gönderildiğinde, o çıktının BOŞ KALAN
+      // numarası (regenQueueSlots) rezerve edilir. Yeni gelen görselin numarası normalde
+      // üretim yanıtı eşlemesinden gelir (mappedPi — kesin); eşleme yakalanamadıysa bu
+      // rezerve slot kullanılır → yeniden üretilen görsel galerinin SONUNDA doğsa bile
+      // dosya adı eksik olanla AYNI olur (5. prompt yeniden üretildi → yine "5.1").
+      // Kuyruktan silme, indirme GERÇEKTEN tetiklendikten sonra yapılır (aşağıda) →
+      // başarısız bir deneme rezervasyonu harcamaz.
+      if (!manual && state.phase === 'repair' && sidNum && mappedPi < 0 &&
+          !Object.prototype.hasOwnProperty.call(state.dlNumMap, sidNum) &&
+          !(state.regenSeenIds && state.regenSeenIds[sidNum]) &&
+          (state.regenQueueSlots || []).length) {
+        useIdx = state.regenQueueSlots[0];
+      }
       const promptNo  = Math.floor(useIdx / dlCount) + 1;
       const sub       = useIdx % dlCount;
       // FoX NUMBERING
@@ -3284,6 +3348,11 @@ async function downloadPipeline(manual = false) {
       // kullanır. lastNumIdx yalnız burada ilerler (başarısız denemeler numara kaydırmaz).
       if (sidNum) state.dlNumMap[sidNum] = useIdx;
       lastNumIdx = useIdx;
+      // v124: bu numara rezerve edilmişse (onarım) artık sahiplenildi → kuyruktan düşür.
+      if (state.regenQueueSlots && state.regenQueueSlots.length) {
+        const qi = state.regenQueueSlots.indexOf(useIdx);
+        if (qi >= 0) state.regenQueueSlots.splice(qi, 1);
+      }
       await persist();
 
       const upscaleQuality = (token === '2k' || token === '4k' || token === '1080');
@@ -3394,7 +3463,12 @@ async function downloadPipeline(manual = false) {
       // (yukarıda). Zaman aşımı olsa bile dosya başlangıçta adlandırıldı; çakışmada
       // conflictAction:'uniquify' yedek.
       if (outcome === 'complete') {
-        state.dlDone = (state.dlDone || 0) + 1;
+        // v124: DOSYA GERÇEKTEN İNDİ. Slot bazlı kayıt → koşu sonundaki doğrulama neyin
+        // eksik olduğunu buradan bilir ve aynı dosya iki kez sayılmaz (yeniden indirme
+        // aynı slotu yazar). dlDone artık "gerçekten diskte olan farklı dosya sayısı".
+        if (!state.dlSavedSlots) state.dlSavedSlots = {};
+        state.dlSavedSlots[useIdx] = num;
+        state.dlDone = Object.keys(state.dlSavedSlots).length;
         // Timestamp every finished file; the panel derives throughput from the
         // gaps between these. Capped so the state stays small.
         if (!Array.isArray(state.dlTimes)) state.dlTimes = [];
@@ -3404,6 +3478,10 @@ async function downloadPipeline(manual = false) {
         if (sub === dlCount - 1) logEvent('complete', 'Prompt #' + promptNo + ' complete (' + dlCount + '/' + dlCount + ')');
       } else {
         console.warn('[FoX][DL] tile', idx, 'zaman aşımı → sonraki tile');
+        // v124: dosya gelmedi (zaman aşımı/kesinti). Koşu sonundaki doğrulama diskte
+        // olmadığını görüp AYNI numarayla yeniden indirecek.
+        if (!manual) logEvent('error', '#' + num + ' did not finish downloading (' + outcome +
+          ') → it will be downloaded again before the run finishes');
       }
       // tile zaten dlDoneKeys ile işaretli (yukarıda) → imleç ilerletmeye gerek yok
       await persist();
@@ -3411,7 +3489,9 @@ async function downloadPipeline(manual = false) {
       // ÜRETİM SÜRERKEN biraz daha bekle ki indirme üretimi AÇ BIRAKMASIN (1k anında
       // iniyor; arka arkaya indirme üretime sıra bırakmaz) — kullanıcı: "üretim sürerken
       // yavaşlasın, bitince serileşsin".
-      const genBusy = (state.status === 'running');
+      // v124: onarım fazında üretim döngüsü prompt GÖNDERMİYOR (yalnız eksikleri tamirliyor)
+      // → indirmeyi yavaşlatmaya gerek yok, kalan dosyalar seri iner.
+      const genBusy = (state.status === 'running' && state.phase !== 'repair');
       await sleep(genBusy ? 1500 : 150);
     }
 
@@ -5186,20 +5266,400 @@ async function clickSendOnFlow() {
   return { success: true, method: fibered ? 'fiber' : 'click', sig };
 }
 
+// ── FINISH VERIFICATION (repair phase) ─────────────────
+// A run is not finished when the last prompt has been SENT — it is finished when
+// every prompt has produced its images AND every image is on disk. Between those
+// two points Flow can still fail an output (a policy/quota card instead of a
+// picture) and a download can still be lost (the trigger was clicked but nothing
+// started, an upscale was refused, the browser interrupted the transfer). The old
+// code called complete() at the first point: the panel said "Completed", the clock
+// froze, and whatever was missing stayed missing.
+//
+// This phase closes that gap. It waits for generating and downloading to go quiet,
+// compares what SHOULD exist against what is really in the download folder, then
+//   • re-downloads a file whose media is still in the gallery — reusing the number
+//     already bound to that media (dlNumMap), so the file name never moves, and
+//   • re-sends the prompt whose output was never produced at all, reserving the
+//     empty slot so the regenerated image lands on its own number,
+// and loops until nothing is missing or the per-item attempt caps are used up.
+// Only then does complete() run — which is what stops the clock.
+const REGEN_MAX     = 3;   // aynı prompt en fazla kaç kez YENİDEN ÜRETİLİR
+const REDL_MAX      = 3;   // aynı dosya en fazla kaç kez YENİDEN İNDİRİLİR
+const REPAIR_ROUNDS = 8;   // onarım turu üst sınırı (her tur: sus → doğrula → onar)
+
+// Kararlı medya kimliği (?name=…) — indirme pipeline'ındaki stableId ile AYNI kural.
+function mediaId(u) {
+  const m = (u || '').match(/[?&]name=([^&]+)/);
+  return m ? m[1] : (u || '');
+}
+
+// Bu koşunun ÜRETMESİ GEREKEN dosyaların tam listesi: her prompt × adet.
+// Dosya adı kuralı indirme yolundakiyle BİREBİR aynı (etiket varsa etiket+harf,
+// yoksa <prompt no>.<çıktı no>) → disk ile karşılaştırma birebir tutar.
+function expectedOutputs() {
+  const cnt = Math.max(1, (state.genSettings && state.genSettings.count) || 1);
+  const out = [];
+  for (let p = 0; p < ((state.prompts && state.prompts.length) || 0); p++) {
+    for (let s = 0; s < cnt; s++) {
+      const label = (state.promptLabels && state.promptLabels[p]) || '';
+      out.push({
+        p, s, slot: p * cnt + s,
+        num: label ? label + (s === 0 ? '' : String.fromCharCode(96 + s)) : `${p + 1}.${s + 1}`
+      });
+    }
+  }
+  return out;
+}
+
+// GERÇEKTEN İNEN dosyalar: koşu klasöründeki TAMAMLANMIŞ indirmelerin adı (uzantısız).
+// Kaynak chrome.downloads — "indirdim sandım" değil, tarayıcının kendi kaydı; tetiklenip
+// hiç başlamayan, yarıda kesilen veya silinen dosya burada GÖRÜNMEZ.
+async function savedFileNames() {
+  const set = new Set();
+  const folder = state.dlFolder || '';
+  if (!folder) return set;
+  try {
+    const items = await chrome.downloads.search({
+      filenameRegex: folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), limit: 0
+    });
+    for (const it of items || []) {
+      if (!it || it.state !== 'complete' || it.exists === false) continue;
+      const base = baseName(it.filename).replace(/\.[^.]+$/, '');
+      if (base) set.add(base);
+    }
+  } catch (e) { console.warn('[FoX][FIN] downloads.search hatası:', e && e.message); }
+  return set;
+}
+
+// Galeriyi bir kez oku (salt-okuma, UI kilidi gerekmez — flowCollectTiles yan etkisiz).
+async function collectTilesNow(tabId) {
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId }, world: 'MAIN', func: flowCollectTiles
+    });
+    return res?.[0]?.result || [];
+  } catch (e) { console.warn('[FoX][FIN] collect hatası:', e && e.message); return []; }
+}
+
+// Bu numara slotu hangi medyaya verilmişti? (dlNumMap ters arama)
+// Bulunursa medya HÂLÂ üretilmiş demektir → eksik olan yalnız İNDİRME.
+function sidForSlot(slot) {
+  const m = state.dlNumMap || {};
+  for (const k in m) if (m[k] === slot) return k;
+  return '';
+}
+
+// Eksik dosyalar — İNDİRME AÇIK. İKİ KANIT birleştirilir: (a) klasördeki tamamlanmış
+// indirmeler, (b) pipeline'ın "indi" diye kaydettiği slotlar (dlSavedSlots). Bir dosya
+// ancak İKİSİNDE DE yoksa eksik sayılır → kullanıcı indirme geçmişini temizlese bile
+// (search hiçbir şey bulamaz) koşu tüm dosyaları yeniden indirmeye kalkmaz; pipeline'ın
+// zaman aşımından sonra sessizce inen dosya da "eksik" sanılmaz.
+async function missingByDisk(expected) {
+  const saved = await savedFileNames();
+  const slots = state.dlSavedSlots || {};
+  return expected.filter(e => !saved.has(e.num) && !slots[e.slot]);
+}
+
+// Eksik dosyalar — İNDİRME KAPALI: disk kanıtı yok, galeriye bakılır. Üretim
+// yanıtından eşlenen medya (promptMediaMap) varsa KESİN; yoksa Gallery sekmesiyle
+// aynı varsayım kullanılır (tile sırası = prompt sırası).
+async function missingByGallery(tabId, expected) {
+  const tiles = (await collectTilesNow(tabId)).filter(t => t.state !== 'reference');
+  const cnt   = Math.max(1, (state.genSettings && state.genSettings.count) || 1);
+  const map   = state.promptMediaMap || {};
+  const per   = {};
+  let mapped  = 0;
+  // KANIT YOKSA ONARIM DA YOK: galeri hiç okunamıyorsa (sekme kapandı/yenilendi, sayfa
+  // henüz çizmedi) HER çıktı eksik görünür → tüm parti yeniden üretilirdi. Boş okuma
+  // "hiçbiri üretilmedi" demek DEĞİLDİR; bu turu atla.
+  if (!tiles.some(t => t.state === 'complete')) {
+    console.warn('[FoX][FIN] galeride tamamlanmış tile yok → onarım atlanıyor (yanlış eksik raporu önlendi)');
+    return [];
+  }
+  for (const t of tiles) {
+    if (t.state !== 'complete' || !t.key) continue;
+    const pi = map[mediaId(t.key)];
+    if (typeof pi === 'number') { per[pi] = (per[pi] || 0) + 1; mapped++; }
+  }
+  if (!mapped) {
+    tiles.forEach((t, i) => {
+      if (t.state !== 'complete') return;
+      const p = Math.floor(i / cnt);
+      per[p] = (per[p] || 0) + 1;
+    });
+  }
+  return expected.filter(e => (per[e.p] || 0) < e.s + 1);
+}
+
+// Üretim ve indirme SUSANA kadar bekle: ekranda 'üretiliyor'/geçici uyarı tile'ı yok,
+// elde bekleyen indirme yok, onarım için serbest bırakılan tile'lar işlendi ve sayımlar
+// birkaç tur üst üste değişmedi. Böylece doğrulama, hâlâ yolda olan bir dosyayı "eksik"
+// sanmaz (yoksa deneme hakları boşa yanardı). maxMs dolarsa yine devam eder — hiçbir
+// koşu sonsuza kadar beklemez.
+async function waitForQuiet(tabId, maxMs) {
+  const t0 = Date.now();
+  let last = '', stable = 0, ticks = 0;
+  while (Date.now() - t0 < maxMs) {
+    if (!running()) return false;
+    const tiles = await collectTilesNow(tabId);
+    const busyGen = tiles.some(t => t.state === 'generating' ||
+                                    (t.state === 'failed' && t.failKind === 'throttle'));
+    const settled = (k) => (state.dlDoneKeys && state.dlDoneKeys[k]) ||
+                           (state.dlFailedKeys && state.dlFailedKeys[k]) ||
+                           (state.dlRefKeys && state.dlRefKeys[k]) ||
+                           (state.dlSurplusKeys && state.dlSurplusKeys[k]);
+    // Onarım için serbest bırakılan tile'lar işlendi mi?
+    const waiting = (state.repairWaitKeys || []).filter(k => !settled(k)).length;
+    // İndirme döngüsünün SIRADA işi var mı? (galeride, henüz sonuçlanmamış tamamlanmış tile)
+    // Bu olmadan doğrulama, pipeline daha o dosyayı indirmeye SIRA GELMEDEN çalışıp
+    // "eksik" raporlayabiliyor ve deneme haklarını boşa harcıyordu.
+    // YALNIZ oto indirme AÇIKKEN: indirme kapalıyken tile'ları sonuçlandıran bir döngü
+    // YOKTUR → bu sayaç asla sıfırlanmaz ve doğrulama hiç başlamazdı (üst sınıra kadar bekler).
+    const queued = state.autoDownload
+      ? tiles.filter(t => t.state === 'complete' && t.key && !settled('k:' + mediaId(t.key))).length
+      : 0;
+    const sig = (busyGen ? 'g' : '-') + tiles.filter(t => t.state === 'complete').length +
+                ':' + queued +
+                ':' + Object.keys(state.dlSavedSlots || {}).length +
+                ':' + waiting + ':' + (pendingDownloadBase ? 'd' : '-');
+    if (sig === last) stable++; else { last = sig; stable = 0; }
+    if (!busyGen && !waiting && !queued && !pendingDownloadBase && stable >= 5) return true;
+    if (++ticks % 15 === 0) console.log('[FoX][FIN] durulma bekleniyor…', sig, '| stable:', stable);
+    await sleep(4000);
+  }
+  console.log('[FoX][FIN] durulma üst sınırına ulaşıldı → doğrulamaya geçiliyor');
+  return true;
+}
+
+// Tek bir promptu YENİDEN gönder (üretilemeyen çıktı için). Ana döngünün adımlarının
+// aynısı — referansı seç, promptu yapıştır, gönder — ama sırayı/currentIndex'i BOZMAZ.
+// promptSentAt güncellenir: üretim yanıtındaki yeni medya kimlikleri bu prompta eşlenir
+// (promptMediaMap) → yeniden üretilen görsel KENDİ numarasını alır.
+async function regenPrompt(tabId, idx, framesMode) {
+  const prompt = (state.prompts || [])[idx];
+  if (!prompt) return false;
+  state.currentPrompt = prompt;
+  broadcast();
+  try {
+    if (state.refImages && state.refImages.length) {
+      await transferRefs(tabId);
+      let sel = framesMode
+        ? await withUi(() => runFuncRaw(tabId, selectFramesForPrompt, [idx]))
+        : await withUi(() => runFuncRaw(tabId, selectRefsForPrompt, [idx]));
+      if (framesMode && sel && sel.wanted && (sel.placed || 0) < sel.wanted) {
+        await pageSleep(tabId, FRAME_WAIT);
+        if (!running()) return false;
+        sel = await withUi(() => runFuncRaw(tabId, selectFramesForPrompt, [idx]));
+      }
+    }
+    if (!running()) return false;
+    await pageSleep(tabId, 1000);
+    const pasted = await withUi(() => runFuncResult(tabId, stagePromptToFlow, [prompt]));
+    if (!pasted) return false;
+    await pageSleep(tabId, 1200);
+    if (!running()) return false;
+    const sent = await withUi(() => runFuncResult(tabId, clickSendOnFlow));
+    if (!sent) return false;
+    if (!state.promptSentAt) state.promptSentAt = {};
+    state.promptSentAt[idx] = Date.now();
+    if (state.skippedPrompts) delete state.skippedPrompts[idx]; // yeniden gönderildi → Queue kırmızısı kalksın
+    state.currentUsage = (state.currentUsage || 0) + 1;
+    await persist();
+    broadcast(state.currentUsage);
+    try { await harvestNetToState(tabId); } catch (_) {}
+    return true;
+  } catch (e) {
+    console.warn('[FoX][FIN] yeniden üretim hatası:', e && e.message);
+    return false;
+  }
+}
+
+// Onarım fazı: her tur "sus → doğrula → eksikleri onar". Eksik kalmayınca (ya da deneme
+// hakları bitince) çıkar; çağıran complete() ile koşuyu KAPATIR (saat orada durur).
+async function verifyAndRepair(tabId, framesMode) {
+  if (!Array.isArray(state.prompts) || !state.prompts.length) return;
+  if (!state.regenTried)      state.regenTried      = {};
+  if (!state.redlTried)       state.redlTried       = {};
+  if (!state.regenQueueSlots) state.regenQueueSlots = [];
+  if (!state.dlSurplusKeys)   state.dlSurplusKeys   = {};
+  if (!state.dlSavedSlots)    state.dlSavedSlots    = {};
+  state.phase = 'repair';
+  await persist(); broadcast();
+  const expected = expectedOutputs();
+  logEvent('done', 'All ' + state.prompts.length + ' prompts sent — checking every one of the ' +
+    expected.length + ' expected files before finishing');
+
+  const wantDl = !!state.autoDownload;
+  let quietMs = 20 * 60000;   // ilk tur: son üretimler + kuyruktaki indirmeler bitsin
+  for (let round = 1; round <= REPAIR_ROUNDS; round++) {
+    if (!running()) break;
+    // Kullanıcı "Oto indirmeyi durdur" dediyse onarım da biter: indirmeyi kendisi
+    // kapattıysa eksik dosyaları kovalamak (ve prompt yeniden göndermek) YANLIŞ olur.
+    if (wantDl && !state.autoDownload) {
+      logEvent('done', 'Auto-download was stopped — finishing without checking the remaining files');
+      break;
+    }
+    await waitForQuiet(tabId, quietMs);
+    if (!running()) break;
+
+    const missing = state.autoDownload
+      ? await missingByDisk(expected)
+      : await missingByGallery(tabId, expected);
+    state.repairMissing = missing.length;
+    state.repairTotal   = expected.length;
+    await persist(); broadcast();
+
+    if (!missing.length) {
+      logEvent('done', 'Verified — all ' + expected.length + ' files were generated' +
+        (state.autoDownload ? ' and downloaded' : ''));
+      break;
+    }
+    logEvent('error', missing.length + '/' + expected.length + ' missing (' +
+      missing.slice(0, 8).map(m => '#' + m.num).join(', ') + (missing.length > 8 ? ' …' : '') +
+      ') → repairing, round ' + round + '/' + REPAIR_ROUNDS);
+
+    // SINIFLANDIR: medyası hâlâ galeride olan → yalnız İNDİRME eksik (aynı numarayla
+    // yeniden indirilir). Hiç medya üretilmemiş olan → PROMPT yeniden gönderilir.
+    // ÜRETİLDİ Mİ, İNMEDİ Mİ? Eksik dosyanın promptu için üretim yanıtında medya varsa
+    // (promptMediaMap) görsel ÜRETİLMİŞ, eksik olan yalnız indirmedir → yeniden ÜRETME,
+    // süpür. Eşleme hiç yakalanamadıysa kaba ölçüt: galeride bu koşuya ait tamamlanmış
+    // çıktı sayısı beklenene ulaşmış mı. (Bu güvenlik olmadan indirme bozukken tüm parti
+    // yeniden üretilirdi.)
+    const galleryTiles = await collectTilesNow(tabId);
+    const mine = new Set([...Object.keys(state.dlNumMap || {}), ...Object.keys(state.promptMediaMap || {})]);
+    const completeTiles = galleryTiles.filter(t => t.state === 'complete');
+    const produced = mine.size
+      ? completeTiles.filter(t => t.key && mine.has(mediaId(t.key))).length
+      : completeTiles.length;
+    const enoughMade = produced >= expected.length;
+    const mapKnown   = Object.keys(state.promptMediaMap || {}).length > 0;
+    const madeFor = {};   // promptIdx → o prompt için üretilmiş medya sayısı
+    for (const id in (state.promptMediaMap || {})) {
+      const p = state.promptMediaMap[id];
+      madeFor[p] = (madeFor[p] || 0) + 1;
+    }
+    let acted = false, regenerated = false, sweep = false;
+    const regen = new Map();          // promptIdx → rezerve edilecek slotlar
+    state.repairWaitKeys = [];
+    for (const m of missing) {
+      const sid = state.autoDownload ? sidForSlot(m.slot) : '';
+      // üretildi ama inmedi (numarası kayıtlı değil) → süpürmeye bırak
+      const wasMade = mapKnown ? ((madeFor[m.p] || 0) >= m.s + 1) : enoughMade;
+      if (!sid && wasMade && state.autoDownload) { sweep = true; continue; }
+      if (sid) {
+        if ((state.redlTried[m.slot] || 0) >= REDL_MAX) {
+          logEvent('failed', '#' + m.num + ' could not be downloaded after ' + REDL_MAX + ' tries');
+          continue;
+        }
+        state.redlTried[m.slot] = (state.redlTried[m.slot] || 0) + 1;
+        const k = 'k:' + sid;
+        delete state.dlDoneKeys[k];
+        delete state.dlFailedKeys[k];
+        state.repairWaitKeys.push(k);
+        logEvent('error', '#' + m.num + ' was generated but never saved → downloading it again (' +
+          state.redlTried[m.slot] + '/' + REDL_MAX + ')');
+        acted = true;
+      } else {
+        if ((state.regenTried[m.p] || 0) >= REGEN_MAX) {
+          logEvent('failed', '#' + m.num + ' could not be generated after ' + REGEN_MAX + ' tries');
+          continue;
+        }
+        if (!regen.has(m.p)) regen.set(m.p, []);
+        regen.get(m.p).push(m.slot);
+      }
+    }
+
+    // SÜPÜRME: görsel galeride DURUYOR ama dosyası hiç inmemiş ve hangi medyaya ait olduğu
+    // kayıtlı değil (pipeline menü/tetik hatasından vazgeçmişti). Vazgeçilen tile'ları bir
+    // kez serbest bırak ve eksik numaraları REZERVE et → aynı görsel, eksik olan dosya adıyla
+    // iner. En çok 2 kez (yoksa çözülmeyen bir tile sonsuz dönebilirdi).
+    if (sweep && (state.sweepTried || 0) < 2) {
+      state.sweepTried = (state.sweepTried || 0) + 1;
+      const freed = Object.keys(state.dlFailedKeys || {});
+      for (const k of freed) {
+        delete state.dlFailedKeys[k];
+        state.repairWaitKeys.push(k);
+        // rezerve slot kuralı yalnız "yeni" medyaya çalışır → serbest bırakılanı yeni say
+        if (state.regenSeenIds) delete state.regenSeenIds[k.slice(2)];
+      }
+      for (const m of missing) {
+        if (sidForSlot(m.slot)) continue;
+        if (state.regenQueueSlots.indexOf(m.slot) < 0) state.regenQueueSlots.push(m.slot);
+      }
+      state.regenQueueSlots.sort((a, b) => a - b);
+      if (freed.length) {
+        acted = true;
+        logEvent('error', 'Images are in the gallery but ' + missing.length +
+          ' file(s) never downloaded → releasing ' + freed.length +
+          ' skipped tiles for another download pass (' + state.sweepTried + '/2)');
+      }
+    }
+
+    if (regen.size) {
+      // ŞU AN bilinen medya kimlikleri: rezerve slotlar yalnız bundan SONRA doğan
+      // (gerçekten yeni) medyaya verilir → eski bir tile yanlışlıkla slotu kapmaz.
+      const seen = {};
+      for (const t of await collectTilesNow(tabId)) {
+        const s = t.key ? mediaId(t.key) : '';
+        if (s) seen[s] = 1;
+      }
+      for (const k in (state.dlNumMap || {})) seen[k] = 1;
+      state.regenSeenIds = seen;
+      for (const [p, slots] of regen) {
+        if (!running()) break;
+        state.regenTried[p] = (state.regenTried[p] || 0) + 1;
+        for (const s of slots) if (state.regenQueueSlots.indexOf(s) < 0) state.regenQueueSlots.push(s);
+        state.regenQueueSlots.sort((a, b) => a - b);
+        await persist();
+        const ok = await regenPrompt(tabId, p, framesMode);
+        logEvent(ok ? 'prompt' : 'error', 'Prompt #' + (p + 1) + ' produced no image → ' +
+          (ok ? 'sent again' : 'could NOT be sent again') +
+          ' (attempt ' + state.regenTried[p] + '/' + REGEN_MAX + ')');
+        if (ok) { acted = true; regenerated = true; }
+        await sleep(1500);
+      }
+    }
+
+    if (!acted) {
+      logEvent('failed', 'Nothing left to retry — ' + missing.length +
+        ' file(s) stayed missing: ' + missing.map(m => '#' + m.num).slice(0, 20).join(', '));
+      break;
+    }
+    // Onarılan tile'ları alması için indirme döngüsü ayakta olmalı.
+    if (state.autoDownload && !dlLoopActive) downloadPipeline();
+    quietMs = regenerated ? 15 * 60000 : 6 * 60000;
+    await sleep(5000);
+  }
+  state.phase = '';
+  state.repairMissing = 0;
+  await persist(); broadcast();
+}
+
 // ── Helpers ────────────────────────────────────────────
 async function complete() {
-  // Üretim bitti. İndirme pipeline'ı 'completed' durumunda da çalışmaya devam
-  // eder (status 'idle' olmadıkça) → kalan tile'lar sırayla indirilir.
+  // KOŞU BURADA BİTER — ve buraya YALNIZCA verifyAndRepair'den sonra gelinir: her
+  // prompt üretildi ve (oto indirme açıksa) her dosya diskte. Saat burada donar,
+  // panel "Tamamlandı" der. (Eskiden son prompt GÖNDERİLİNCE çağrılıyordu: üretim
+  // ve indirme sürerken koşu "bitti" görünüyordu.)
   state.status = 'completed';
   state.finishedAt = Date.now();   // freeze the elapsed readout
+  state.phase = '';
   await persist(); broadcast();
-  logEvent('done', 'All ' + state.prompts.length + ' prompts generated');
+  const total = expectedOutputs().length;
+  const saved = Math.min(Object.keys(state.dlSavedSlots || {}).length, total);
+  logEvent('done', state.autoDownload
+    ? ('Finished — ' + saved + '/' + total + ' files generated and downloaded' +
+       (saved < total ? ' (' + (total - saved) + ' could not be recovered)' : ''))
+    : ('Finished — all ' + state.prompts.length + ' prompts generated'));
   if (state.autoDownload && !dlLoopActive) downloadPipeline(); // güvence: durmuşsa yeniden başlat
   if (!state.autoDownload) await setTabAutoDiscard(state.tabId, true); // indirme yoksa iş bitti → koruma kalksın
   try {
     chrome.notifications.create('af-done', {
       type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon48.png'),
-      title: 'FoX Google Flow Easy', message: `${state.prompts.length} prompt tamamlandı!`
+      title: 'FoX Google Flow Easy',
+      message: state.autoDownload
+        ? `${saved}/${total} dosya üretildi ve indirildi.`
+        : `${state.prompts.length} prompt tamamlandı!`
     }, () => { void chrome.runtime.lastError; }); // ikon yüklenemese de hata yutulur
   } catch (_) {}
 }
