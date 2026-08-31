@@ -8,7 +8,12 @@ let promptLabels  = [];     // per-prompt download names taken from "1.1 || ..."
 // Duraklat/Devam tıklandığında kullanıcının NİYETİ: buton arka ucun yanıtını beklemeden
 // hemen bu duruma göre çizilir. Arka uç istenen duruma geçince (ya da 12 sn sonra) düşer.
 let pauseIntent   = null;   // { status: 'paused'|'running', until: ms }
-let selectedSecs  = 1;
+// Bekleme süresi: kutudaki değer TABAN, gerçek bekleme her prompt için
+// [taban, taban+INTERVAL_SPREAD] arasından rastgele seçilir (motor: background.js).
+// Varsayılan 5 → 5-15 sn. Sabit ritim yerine değişken tempo.
+const INTERVAL_SPREAD = 10;
+window.FOX_INTERVAL_SPREAD = INTERVAL_SPREAD;   // folds.js özeti aynı aralığı yazsın
+let selectedSecs  = 5;
 let flowTab       = null;
 let panelWinId    = null;
 
@@ -122,6 +127,7 @@ function applyI18n() {
   // Dinamik alanlar tazelensin
   renderConn();
   renderTodayStat();
+  if (typeof setIntervalSecs === 'function') setIntervalSecs(selectedSecs); // "rastgele 5-15 sn" ipucu
   if (typeof updateRefMeta === 'function') updateRefMeta();
   if (typeof updateMapSummary === 'function') updateMapSummary();
   if (typeof updateI2vMeta === 'function') updateI2vMeta();
@@ -1862,6 +1868,10 @@ function setIntervalSecs(v) {
   document.querySelectorAll('.qchip[data-s]').forEach(c => {
     c.classList.toggle('active', parseInt(c.dataset.s) === selectedSecs);
   });
+  // Gerçekte beklenecek aralık (motor bu iki sayı arasından rastgele seçer)
+  const hint = document.getElementById('interval-rand');
+  if (hint) hint.textContent = t('interval_random')
+    .replace('{a}', selectedSecs).replace('{b}', selectedSecs + INTERVAL_SPREAD);
 }
 
 // ── Helpers ────────────────────────────────────────────
@@ -2238,7 +2248,7 @@ document.addEventListener('DOMContentLoaded', () => {
   [['interval-input', 'btn-plus', 'btn-minus'], ['interval-input-i2v', 'btn-plus-i2v', 'btn-minus-i2v']]
     .forEach(([inpId, plusId, minusId]) => {
       const inp = document.getElementById(inpId);
-      if (inp) inp.addEventListener('change', e => setIntervalSecs(parseInt(e.target.value) || 90));
+      if (inp) inp.addEventListener('change', e => setIntervalSecs(parseInt(e.target.value) || 5));
       const plus = document.getElementById(plusId);
       if (plus) plus.addEventListener('click', () => setIntervalSecs(selectedSecs + 10));
       const minus = document.getElementById(minusId);

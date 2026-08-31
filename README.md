@@ -130,6 +130,23 @@ Everything tying the extension to its original vendor:
 
 The extension now makes **no network requests of its own**.
 
+### Wait time is randomized
+
+**WAIT TIME** is no longer a fixed pause. The number in the box is the *floor*;
+before every prompt the engine picks a fresh random value between it and ten
+seconds later, so the panel shows `5` and `random 5-15 s` underneath, and the
+TIMING summary reads `5-15s`. The default was `1` second and is now `5`.
+
+A constant gap is the easiest possible automation signature — 200 prompts
+arriving exactly 1.000 s apart look like nothing a person does. A varying gap
+also gives Flow's queue room to breathe on long runs. The spread is a fixed ten
+seconds (`INTERVAL_SPREAD`, defined in both `background.js` and `sidepanel.js`),
+so raising the box to 30 gives 30-40 s.
+
+The first prompt of a run still goes after 1 second — nothing is queued behind
+it yet, so there is nothing to space out. Every wait is logged with the range it
+came from: `Gönderim için bekleniyor: 11 sn (5-15 rastgele)`.
+
 ### Run clock
 The progress card carries three readouts plus a finish time:
 

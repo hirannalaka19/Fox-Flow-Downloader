@@ -47,6 +47,12 @@ const REF_BATCH = 20;
 const FRAME_RETRY = 3;
 const FRAME_WAIT  = 12000;
 
+// BEKLEME YAYILMASI: promptlar arası bekleme SABİT olursa gönderimler makinemsi bir
+// ritim üretir (her seferinde tam n sn) — otomasyon için en kolay okunan imza budur.
+// Her prompt için aralıktan yeni bir saniye seçilir: [n, n+INTERVAL_SPREAD].
+// Varsayılan n=5 → 5-15 sn. Panel de bu aralığı gösterir (folds.js sumTiming).
+const INTERVAL_SPREAD = 10;
+
 let state = {
   status: 'idle', prompts: [], currentIndex: 0,
   interval: 90, tabId: null, currentUsage: 0, currentPrompt: '',
@@ -946,9 +952,13 @@ async function runAutomationInner() {
       if (!running()) break;
 
       // 4) Bekleme — yapıştırmadan SONRA sayılır.
-      //    İlk prompt: 1 sn. Sonrakiler: kullanıcı aralığı.
-      const waitSec = (idx === 0) ? 1 : Math.max(1, state.interval || 1);
-      console.log('[FoX] Gönderim için bekleniyor:', waitSec, 'sn');
+      //    İlk prompt: 1 sn. Sonrakiler: kullanıcı aralığından RASTGELE bir değer
+      //    ([n, n+INTERVAL_SPREAD]) — sabit ritim yerine değişken tempo.
+      const waitBase = Math.max(1, state.interval || 1);
+      const waitSec  = (idx === 0) ? 1
+        : waitBase + Math.floor(Math.random() * (INTERVAL_SPREAD + 1));
+      console.log('[FoX] Gönderim için bekleniyor:', waitSec, 'sn' +
+        (idx === 0 ? '' : ' (' + waitBase + '-' + (waitBase + INTERVAL_SPREAD) + ' rastgele)'));
       await waitInterruptible(tabId, waitSec * 1000);
       if (!running()) break;
 

@@ -77,9 +77,11 @@
     if (!inp || !inp.value) return '';
     const s = parseInt(inp.value, 10);
     if (!s || s < 1) return '';
-    return (s % 60 === 0 && s >= 60)
-      ? (s / 60) + tr('unit_min', 'm')
-      : s + tr('unit_sec', 's');
+    // Bekleme sabit değil: motor [s, s+spread] arasından rastgele seçer → özet de
+    // tek sayı yerine ARALIK yazar (5-15s). Karışık birim ("1dk-70s") olmasın diye
+    // ikisi de saniye cinsinden gösterilir.
+    const spread = window.FOX_INTERVAL_SPREAD || 10;
+    return s + '-' + (s + spread) + tr('unit_sec', 's');
   }
 
   const SUMMARY = {

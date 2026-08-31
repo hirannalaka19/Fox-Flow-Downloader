@@ -326,13 +326,16 @@ Portrait of an ancient wizard"></textarea>
       <div class="interval-row">
         <button class="interval-step" id="btn-minus">−</button>
         <div class="interval-display">
-          <input type="number" id="interval-input" value="1" min="1" max="300">
+          <input type="number" id="interval-input" value="5" min="1" max="300">
           <span class="interval-unit" data-i18n="seconds">saniye</span>
         </div>
         <button class="interval-step" id="btn-plus">+</button>
       </div>
+      <!-- Bekleme sabit değil: her prompt için [n, n+10] arasından rastgele seçilir.
+           Metin setIntervalSecs() tarafından yazılır (dil ve sayılar dinamik). -->
+      <div class="interval-rand" id="interval-rand">rastgele 5–15 sn</div>
       <div class="quick-chips">
-        <button class="qchip active" data-s="1">1s</button>
+        <button class="qchip active" data-s="5">5s</button>
         <button class="qchip" data-s="30">30s</button>
         <button class="qchip" data-s="60">1dk</button>
         <button class="qchip" data-s="90">90s</button>
