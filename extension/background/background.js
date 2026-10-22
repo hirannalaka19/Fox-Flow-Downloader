@@ -4,7 +4,7 @@
 // Konsolda iki FARKLI id görürsen iki SW örneği var demektir (reload sırasında
 // eski+yeni birlikte yaşamış). Yeni kodun aktif olduğunu da bu satır doğrular.
 const SW_ID = Math.random().toString(36).slice(2, 7);
-const AF_BUILD = 'finish-verify-v124'; // start/bulk loglarına yazılır → LevelDB'den aktif sürüm doğrulanabilir
+const AF_BUILD = 'human-pace-v125'; // start/bulk loglarına yazılır → LevelDB'den aktif sürüm doğrulanabilir
 console.log('[FoX] SW yüklendi — build:' + AF_BUILD + ' | SW_ID=' + SW_ID);
 
 // Side panel SEKMEYE ÖZEL: ikona hangi sekmede tıklandıysa panel YALNIZ o sekmede açılır;
@@ -47,11 +47,515 @@ const REF_BATCH = 20;
 const FRAME_RETRY = 3;
 const FRAME_WAIT  = 12000;
 
-// BEKLEME YAYILMASI: promptlar arası bekleme SABİT olursa gönderimler makinemsi bir
-// ritim üretir (her seferinde tam n sn) — otomasyon için en kolay okunan imza budur.
-// Her prompt için aralıktan yeni bir saniye seçilir: [n, n+INTERVAL_SPREAD].
-// Varsayılan n=5 → 5-15 sn. Panel de bu aralığı gösterir (folds.js sumTiming).
+// BEKLEME YAYILMASI ("Hızlı" tempo, elle süre): her prompt için aralıktan yeni bir saniye
+// seçilir: [n, n+INTERVAL_SPREAD]. Varsayılan n=5 → 5-15 sn; panel de bu aralığı gösterir
+// (folds.js sumTiming). Bu yalnız bir bekleme süresidir, HACMİ sınırlamaz — saatlik sınır
+// ve molalar için "İnsan temposu"na bakın (aşağıda).
 const INTERVAL_SPREAD = 10;
+
+// SESSİZ MOD: FoX, Flow'un kendi JavaScript ortamını DEĞİŞTİRMEZ. Flow'un hata mesajı açıkça
+// "sayfayı değiştiren tarayıcı uzantıları da soruna yol açabilir" diyor ve sayfa kodu bunu
+// görebilir. Kapatılanlar: (a) window.fetch sarmalayıcısı (flowNetTap) — yeni Flow'da üretim
+// isteğinin adı değiştiği için numara eşlemesine zaten katkısı yoktu; (b) görünürlük maskesi
+// (document.hidden / visibilityState / hasFocus taklidi). Bedeli: koşu sırasında Flow sekmesi
+// GÖRÜNÜR kalmalı (indirmeler zaten bunu istiyordu). Eski davranış için false yapın.
+const QUIET_PAGE = true;
+
+// "OLAĞAN DIŞI ETKİNLİK" SOĞUMASI: Flow bu kartı gösterdiğinde gönderime devam etmek baskıyı
+// artırır ve hesap düzeyinde engele dönüşebilir (başka bir Flow aracında iki hesabın elle
+// üretimi bile kapandı — FlowKit #67, 27.09.2026). Yeni bir işaret görülünce gönderim durur:
+// (iki işaret aynı merdiveni çıkar: yeni bir uyarı kartı ve gelmeyen 2K/4K dosyaları)
+// 30, sonra 60, sonra 120 dk; her dinlenmeden sonra TEK bir prompt denenir. Bunlardan sonra yine
+// gelirse koşu DURAKLATILIR ve hesap için 2 saatlik bir dinlenme daha başlar. (Eski 3/8/15 dk
+// kısaydı: 5 Ekim'de 24 dakikalık sessizlikten sonra bile ilk prompt reddedildi; başka araçların
+// ölçümlerinde 6-11 dakika sonraki denemeler reddedildi, 30-60 dakika dinlenince geçti; işaret
+// varken yeniden denemenin durumu uzattığı bildiriliyor.)
+const COOLDOWN_STEPS_MIN = [30, 60, 120];
+
+// ── İNSAN TEMPOSU ────────────────────────────────────────────────────────────
+// FoX'u bir insanın Flow'u elle kullandığı HIZDA ve HACİMDE çalıştırır: her seferinde tek
+// prompt, istekler arasında değişken boşluk, ara sıra mola, hiçbir zaman aşılmayan
+// kayan-pencere tavanları ve Flow "yavaşla" dediğinde gerçekten durma. Bu bir kılık değiştirme
+// DEĞİLDİR (sahte fare/klavye, gizlenme yok): Flow'a binen yükün kendisi azalır. Hız sınırına
+// uymak, sınırı atlatmak değildir.
+// Profil tablosu TEK yerde durur (shared/pace-profiles.js) ve paneli de o besler → panelin
+// anlattığı tempo ile motorun uyguladığı tempo ayrışamaz. Alanların anlamı o dosyada.
+importScripts('../shared/pace-profiles.js');
+const PACE_PROFILES       = self.FOX_PACE.profiles;
+const PACE_KEY            = 'foxPace';     // hesap düzeyi bellek: koşudan ve SW yeniden başlamasından bağımsız
+const PACE_KEEP_MS        = 3600000;       // en uzun pencere kadar kayıt tutulur
+const PACE_SLOW_STEP      = 2;             // Flow işaret verince boşluklar ve molalar iki katına çıkar, tavanlar yarıya iner…
+const PACE_SLOW_MAX       = 3;             // …en çok bu kata kadar
+// İşaretten sonra FoX bu süre boyunca YAVAŞ KALIR (sonraki koşularda da) ve kendiliğinden yeniden
+// hızlanmaz: hızlanıp sınırı tekrar yoklamak, her seferinde yeni bir işaret demektir. Süre paylaşılan
+// tablodadır; panel de aynı değeri okur.
+const PACE_FLAG_MEMORY_MS = self.FOX_PACE.flagMemoryMs;
+const PACE_PAUSE_REST_MIN = 120;           // merdiven bitince FoX duraklatır ve bu kadar dakika hiçbir şey göndermez
+const STUCK_SKIPS         = 3;             // art arda bu kadar gönderim olmazsa (atlanan prompt ya da onaylanmayan gönderim) koşu duraklar
+const DL_MISS_PAUSE       = 3;             // art arda bu kadar görsel kaydedilemezse koşu duraklar
+const LEAD_FAST           = 4;             // Hızlı tempoda: kaydedilenin en çok bu kadar prompt önünde gidilir
+const LEAD_STALE_MS       = 12 * 60000;    // indirme hattının son bakışı bundan eskiyse güvenilmez (en uzun dosya beklemesi 10 dk)
+const THROTTLE_RECENT_MS  = 10 * 60000;    // son gönderim bundan yeniyse Durdur → Başlat uyarı taban çizgisini, merdiveni ve molayı SIFIRLAMAZ
+const WAIT_LOG_MS         = { hidden: 0, lead: 60000 };            // bekleme bu kadar sürünce Logs'a BİR satır
+const WAIT_NOTIFY_MS      = { hidden: 60000, lead: 10 * 60000 };   // bu kadar sürünce BİR bildirim
+const UPSCALE_WINDOW      = 8;             // son bu kadar 2K/4K isteğinden…
+const UPSCALE_MISS_LIMIT  = 2;             // …bu kadarının dosyası gelmediyse Flow'un uyarısı sayılır
+const UPSCALE_TRIES       = 2;             // gelmeyen 2K/4K dosyası aynı görsel için en çok bu kadar kez istenir
+
+// ── Tempo çekirdeği (saf fonksiyonlar: chrome.* yok, saat yok → sahte saatle test edilir) ──
+// Kayıt: artan sırada [zamanMs, maliyet] çiftleri.
+// Pencere içindeki toplam maliyet. Tam bir pencere yaşındaki kayıt pencereden ÇIKMIŞ sayılır.
+function paceUsed(log, now, windowMs) {
+  let used = 0;
+  for (const [ts, cost] of log) if (ts > now - windowMs && ts <= now) used += cost;
+  return used;
+}
+// `cost` kadar yeni istek TÜM pencerelere sığana dek beklenecek süre (ms); sığıyorsa 0.
+// Beklerken pencereler yalnız boşalır → her pencerenin kendi süresinin EN BÜYÜĞÜ yeterlidir.
+function paceBudgetWaitMs(log, now, limits, cost) {
+  let wait = 0;
+  for (const { windowMs, max } of limits) {
+    if (cost > max) return Infinity;
+    let over = paceUsed(log, now, windowMs) + cost - max;   // pencereden çıkması gereken maliyet
+    if (over <= 0) continue;
+    for (const [ts, c] of log) {
+      if (ts <= now - windowMs || ts > now) continue;
+      over -= c;
+      if (over <= 0) { wait = Math.max(wait, ts + windowMs - now); break; }
+    }
+  }
+  return wait;
+}
+// Son korumalı istekten sonra `spaceMs` geçmeden yenisi yapılmaz (iki istek Flow'a art arda
+// "yapışık" gitmez). Kalan süre (ms); kayıt boşsa ya da süre dolduysa 0.
+function paceSpaceWaitMs(log, now, spaceMs) {
+  if (!log.length || !(spaceMs > 0)) return 0;
+  // en çok spaceMs: sistem saati geri alınmışsa "gelecekteki" son kayıt beklemeyi uzatamaz
+  return Math.max(0, Math.min(spaceMs, log[log.length - 1][0] + spaceMs - now));
+}
+function pacePrune(log, now, keepMs) { return log.filter(([ts]) => ts > now - keepMs); }
+// [min, max] aralığından (iki uç dahil) tam sayı; rastgelelik dışarıdan verilir.
+function pacePick(minS, maxS, rnd) {
+  const lo = Math.min(minS, maxS), hi = Math.max(minS, maxS);
+  return lo + Math.floor(rnd() * (hi - lo + 1));
+}
+
+// ── Hesap düzeyi bellek ──────────────────────────────────────────────────────
+// Flow'un işareti koşuyu değil HESABI izliyor; bu yüzden istek kaydı da koşuya bağlı değil:
+// kendi depo anahtarında durur, yeni koşu ve SW yeniden başlaması onu silmez. (Sınırı: yalnız
+// BU tarayıcıdan gidenleri görür; aynı hesapla başka tarayıcıda yapılanı bilemez.)
+//   log: son 60 dakikanın korumalı istekleri · lastSendAt: son gönderim
+//   flagAt: Flow'un son işareti · slow: yavaşlama katsayısı (1 = normal; işaretle büyür, PACE_FLAG_MEMORY_MS sonra sıfırlanır)
+//   restUntil / restWhy: Flow'un istediği dinlenmenin bitişi ve nedeni ('card' | 'files'). O saate dek
+//          HİÇBİR koşu gönderim yapmaz, indirme hattı da 2K/4K istemez.
+//   flags: son 10 işaret — [zaman, son 1 saatteki istek, son 10 dakikadaki istek, 'c' kart | 'u' büyütme].
+//          Gerçek sınır bilinmiyor; bu kayıt, sınırın NEREDE olduğunu kullanıcının kendi koşularından öğretir.
+let pace = { log: [], lastSendAt: 0, flagAt: 0, slow: 1, restUntil: 0, restWhy: '', flags: [] };
+const paceReady = (async () => {
+  try {
+    const s = await chrome.storage.local.get(PACE_KEY);
+    const p = s && s[PACE_KEY];
+    if (p && Array.isArray(p.log)) {
+      pace = { log: p.log, lastSendAt: p.lastSendAt || 0, flagAt: p.flagAt || 0,
+               slow: Math.min(PACE_SLOW_MAX, Math.max(1, p.slow || 1)),
+               // saat değiştirilmiş ya da kayıt bozulmuş olsa bile en çok bir duraklama dinlenmesi kadar bekletir
+               restUntil: Math.min(p.restUntil || 0, Date.now() + PACE_PAUSE_REST_MIN * 60000),
+               restWhy: p.restWhy === 'files' ? 'files' : 'card',
+               flags: Array.isArray(p.flags) ? p.flags : [] };
+    }
+  } catch (_) {}
+})();
+async function paceSave() {
+  pace.log = pacePrune(pace.log, Date.now(), PACE_KEEP_MS);
+  try { await chrome.storage.local.set({ [PACE_KEY]: pace }); } catch (_) {}
+}
+
+// Seçili tempo profili. 'off' = Hızlı (elle aralık, tavan yok). Bilinmeyen/eksik değer
+// güvenli varsayılana düşer: koruma yanlışlıkla kapanmaz.
+function paceProfile() {
+  if (state.pace === 'off') return null;
+  return PACE_PROFILES[state.pace] || PACE_PROFILES.steady;
+}
+function paceHiRes() { return !!state.autoDownload && !!state.dlQualityImg && state.dlQualityImg !== '1k'; }
+function paceCount() { return Math.max(1, (state.genSettings && state.genSettings.count) || 1); }
+// Bir gönderimin KAPIDA aradığı yer: üreteceği görseller + (2K/4K ise) onların büyütmeleri.
+// Kayda yalnız görseller yazılır; büyütme, gerçekten istendiği anda indirme hattında yazılır.
+// Böylece büyütmeler gönderimlerin önüne geçer ve indirme hattı geride kalmaz.
+function paceCost() { return paceCount() * (paceHiRes() ? 2 : 1); }
+// Profilin tavanları, işaretten sonraki yavaşlama katsayısıyla KÜÇÜLTÜLMÜŞ hâliyle. 2K/4K'da
+// tempoyu boşluk değil tavan belirler; yalnız boşluğu uzatmak oradaki yükü azaltmazdı.
+function paceLimits(prof) {
+  return prof.limits.map(l => ({ windowMs: l.windowMs, max: Math.max(1, Math.floor(l.max / pace.slow)) }));
+}
+// `cost` kadar istek için tavanlarda yer açılana dek kalan süre (ms); Hızlı tempoda 0. Tek bir
+// isteğin maliyeti en küçük tavandan büyükse (ör. x4 + 2K) o tavana kırpılır: boş pencereye girer.
+function paceRoomMs(cost) {
+  const prof = paceProfile();
+  if (!prof) return 0;
+  const limits = paceLimits(prof);
+  return paceBudgetWaitMs(pace.log, Date.now(), limits, Math.min(cost, Math.min(...limits.map(l => l.max))));
+}
+// İki korumalı istek arasında kalması gereken sürenin KALANI (ms); Hızlı tempoda 0.
+function paceSpaceLeft() {
+  const prof = paceProfile();
+  return prof ? paceSpaceWaitMs(pace.log, Date.now(), prof.space * 1000) : 0;
+}
+const clockHM = ts => { const d = new Date(ts); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+function paceNotify(id, message) {
+  try {
+    chrome.notifications.create(id, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon48.png'),
+      title: 'FoX Google Flow Easy', message });
+  } catch (_) {}
+}
+
+// Bu SW ömründe istenen çıktı sayısı. İndirme hattı her taramada o anki değeri not eder →
+// "hattın son bakışından beri kaç çıktı daha istendi" bilinir (bkz. leadGate).
+let sentOutputs = 0;
+
+// Korumalı bir isteği kaydet. kind: 'send' (bir üretim gönderimi) ya da 'upscale' (2K/4K indirme).
+// Gönderimler GİRDİNİN GÖNDERİLDİĞİ anda yazılır (sendPromptTrusted), onay beklenmez: Flow'un
+// kabul edip FoX'un doğrulayamadığı bir gönderim de Flow tarafında gerçek bir istektir. Fazla
+// saymak yalnız biraz yavaşlatır; eksik saymak sınırı deler.
+async function paceNote(cost, kind) {
+  await paceReady;
+  const now = Date.now();
+  pace.log.push([now, cost]);
+  if (kind !== 'upscale') {
+    pace.lastSendAt = now;
+    sentOutputs += cost;
+    state.paceSends = (state.paceSends || 0) + 1;
+    // Sonraki gönderimin EN ERKEN zamanı şimdi çekilir ve duruma yazılır: gönderimi izleyen
+    // persist() onu zaten kaydeder (ek ~1 MB yazma yok), Duraklat → Devam yeni çekiliş yapmaz
+    // (kalan süre beklenir) ve panel geri sayımı gönderir göndermez gösterir.
+    const prof = paceProfile();
+    if (prof) {
+      state.paceNextAt = now + Math.round(pacePick(prof.gap[0], prof.gap[1], Math.random) * 1000 * pace.slow);
+      state.paceWait   = { until: state.paceNextAt, why: 'gap' };
+    }
+  }
+  await paceSave();
+}
+
+// Flow bir işaret verdi (why: 'card' = "olağan dışı etkinlik" kartı, 'files' = 2K/4K dosyaları
+// gelmiyor): yavaşla, bunu hesap için hatırla ve işaretten ÖNCEKİ yükü kaydet. Hızlı tempodaysa
+// koşunun kalanı Dengeli'ye alınır (kullanıcı korumayı bilerek kapatmış olsa bile işaret bir uyarıdır).
+async function paceFlag(why) {
+  await paceReady;
+  const now  = Date.now();
+  const hour = paceUsed(pace.log, now, 3600000), ten = paceUsed(pace.log, now, 600000);
+  pace.flags = (pace.flags || []).concat([[now, hour, ten, why === 'files' ? 'u' : 'c']]).slice(-10);
+  logEvent('pace', (why === 'files' ? '2K/4K files stopped arriving' : 'Flow warned') + ' after ' + hour +
+                   ' requests in the last hour (' + ten + ' in the last 10 min) — FoX slows down');
+  pace.flagAt = now;
+  pace.slow = Math.min(PACE_SLOW_MAX, (pace.slow || 1) * PACE_SLOW_STEP);
+  state.paceSlow = pace.slow;   // panel süre tahminini buna göre düzeltir
+  if (state.pace === 'off') {
+    state.pace = 'steady';
+    logEvent('pace', 'Pace changed to Steady for the rest of this run');
+  }
+  await paceSave();
+}
+
+// Koşu başında: eski bir işaret unutulur; Logs'a koşunun hangi tempoda ve hangi geçmişle
+// başladığı yazılır (sonradan "ne kadar gönderilmişti?" sorusu tahminsiz yanıtlansın diye).
+async function paceRunStart() {
+  await paceReady;
+  if (pace.flagAt && Date.now() - pace.flagAt > PACE_FLAG_MEMORY_MS) {
+    pace.flagAt = 0; pace.slow = 1;
+    await paceSave();
+  }
+  state.paceSlow = pace.slow;
+  const prof = paceProfile();
+  logEvent('pace', 'Pace: ' +
+    (prof ? (state.pace === 'careful' ? 'Careful' : 'Steady') + ' — at most ' + paceLimits(prof)[1].max + ' requests an hour'
+          : 'Fast — no hourly limit') +
+    ' · sent in the last hour: ' + paceUsed(pace.log, Date.now(), 3600000) +
+    (pace.flagAt ? ' · last warning from Flow at ' + clockHM(pace.flagAt) + (pace.slow > 1 && prof ? ' — this run is slower because of it' : '') : ''));
+}
+
+// Panele YALNIZ bekleme bilgisini yollar. Tam durum yayını (stateUpdate) bu kullanıcıda ~0,5 MB
+// ve panelde tüm kuyruğu/logu yeniden çizdiriyor; her bekleme için o kadarı gereksiz. Panel
+// mutlak bitiş zamanını alır ve geri sayımı kendi 1 sn'lik saatinde yapar.
+function paceTell() {
+  try {
+    chrome.runtime.sendMessage({ type: 'pace', paceWait: state.paceWait || null, dlWait: state.dlWait || null,
+                                 pauseReason: state.pauseReason || '' }).catch(() => {});
+  } catch (_) {}
+}
+
+// Tempo beklemesi: panele NEDEN ve NE ZAMANA KADAR beklendiğini bildirir; Duraklat/Durdur ile
+// en geç ~2 sn'de çıkar. UI kilidi DIŞINDA çağrılır → indirmeler bu sırada akmaya devam eder.
+async function paceHold(tabId, ms, why) {
+  state.paceWait = { until: Date.now() + ms, why };
+  paceTell();
+  // Yeniden açılan panel durumu depodan okur. Boşluk beklemesi gönderimden sonraki persist()
+  // ile zaten kayıtlıdır; yalnız seyrek ve uzun beklemeler (mola, sınır, dinlenme) ayrıca yazılır.
+  if (why !== 'gap') await persist();
+  await waitInterruptible(tabId, ms);
+  state.paceWait = null;
+  paceTell();
+  return running();
+}
+
+// Süresi önceden bilinmeyen bekleme (why: 'hidden' = Flow sekmesi görünmüyor, 'lead' = indirmeler
+// geride): stillWaiting() doğru kaldıkça bekler. Panel nedeni hemen görür; bekleme uzarsa Logs'a
+// BİR satır, daha da uzarsa BİR bildirim düşer (kısa beklemeler 200 satırlık logu doldurmasın).
+async function paceHoldWhile(tabId, why, stillWaiting, text) {
+  state.paceWait = { until: 0, why };
+  paceTell();
+  const t0 = Date.now();
+  let logged = false, notified = false;
+  while (running() && await stillWaiting()) {
+    const waitedMs = Date.now() - t0;
+    if (!logged && waitedMs >= WAIT_LOG_MS[why]) {
+      logged = true;
+      logEvent('pace', text.log);
+      persist().catch(() => {});   // bekleme uzadı: yeniden açılan panel de doğru nedeni görsün
+    }
+    if (!notified && waitedMs >= WAIT_NOTIFY_MS[why]) { notified = true; paceNotify('af-' + why, text.note); }
+    await waitInterruptible(tabId, 2000);
+  }
+  state.paceWait = null;
+  paceTell();
+  return running();
+}
+
+// Tempo kapısı: dinlenme → mola → boşluk → tavan. false = koşu durdu/duraklatıldı.
+async function paceGate(tabId) {
+  await paceReady;
+  // 0) Flow'un istediği dinlenme. Hesap düzeyindedir ve HER tempoda (Hızlı dahil) beklenir:
+  //    Durdur → Başlat, Devam ya da SW yeniden başlaması onu atlatamaz.
+  if (pace.restUntil > Date.now() &&
+      !(await paceHold(tabId, pace.restUntil - Date.now(), pace.restWhy === 'files' ? 'files' : 'cooldown'))) return false;
+  const prof = paceProfile();
+  if (!prof) return running();                       // Hızlı: bugünkü davranış (elle aralık)
+  // Sistem saati geri alınmışsa önceden çekilmiş zamanlar anlamsızca uzar → her bekleme kendi
+  // olağan üst sınırıyla kesilir (mola ve boşluk hiçbir zaman profilin en uzun değerini aşmaz).
+  const gapMaxMs = Math.round(prof.gap[1] * 1000 * pace.slow), brkMaxMs = Math.round(prof.brk[3] * 1000 * pace.slow);
+  if (state.paceBreakUntil > Date.now() + brkMaxMs) state.paceBreakUntil = Date.now() + brkMaxMs;
+  if (state.paceNextAt > Date.now() + gapMaxMs) state.paceNextAt = Date.now() + gapMaxMs;
+  // 1) Mola. Yarıda kalmış (duraklat → devam) bir molanın yalnız KALANI beklenir.
+  if (!state.paceBreakAfter) state.paceBreakAfter = pacePick(prof.brk[0], prof.brk[1], Math.random);
+  if (!(state.paceBreakUntil > Date.now()) && (state.paceSends || 0) >= state.paceBreakAfter) {
+    state.paceBreakUntil = Date.now() + Math.round(pacePick(prof.brk[2], prof.brk[3], Math.random) * 1000 * pace.slow);
+    state.paceBreaks     = (state.paceBreaks || 0) + 1;
+    state.paceSends      = 0;
+    state.paceBreakAfter = pacePick(prof.brk[0], prof.brk[1], Math.random);
+    logEvent('pace', 'Short break — next prompt at about ' + clockHM(state.paceBreakUntil));
+  }
+  if (state.paceBreakUntil > Date.now()) {
+    if (!(await paceHold(tabId, state.paceBreakUntil - Date.now(), 'break'))) return false;
+  }
+  state.paceBreakUntil = 0;
+  // 2) Boşluk: bir sonraki gönderimin en erken zamanı (gönderim anında çekildi; bkz. paceNote).
+  //    Yeni koşunun ilk prompt'unda çekilmiş bir zaman yoktur → hesabın SON gönderimine göre
+  //    hesaplanır: Durdur → Başlat beklemeyi atlatamaz.
+  let nextAt = state.paceNextAt || 0;
+  if (!nextAt && pace.lastSendAt) {
+    nextAt = Math.min(pace.lastSendAt + Math.round(pacePick(prof.gap[0], prof.gap[1], Math.random) * 1000 * pace.slow),
+                      Date.now() + gapMaxMs);
+    state.paceNextAt = nextAt;
+  }
+  if (nextAt > Date.now() && !(await paceHold(tabId, nextAt - Date.now(), 'gap'))) return false;
+  // 3) Tavan. Döngü: beklerken indirme hattı bir büyütme kaydetmiş olabilir → yeniden bak.
+  //    2K/4K'da tavan olağan çalışma biçimidir (tempoyu o belirler) → Logs'a koşuda BİR kez
+  //    yazılır; her beklemenin nedeni ve bitişi panelde canlı görünür.
+  for (;;) {
+    const w = paceRoomMs(paceCost());
+    if (w <= 0) break;
+    if (!state.paceLimitTold) {
+      state.paceLimitTold = true;
+      logEvent('pace', 'Limit reached — from here FoX sends as fast as the limit allows (next prompt at about ' + clockHM(Date.now() + w) + ')');
+    }
+    if (!(await paceHold(tabId, w + 1000, 'limit'))) return false;
+  }
+  return running();
+}
+
+// FoX yalnız Flow'u GÖREBİLİRKEN gönderir. Sessiz modda sayfa gerçek görünürlüğünü bilir: sekme
+// gizliyken (başka sekme, küçültülmüş ya da üstü tamamen örtülmüş pencere, kapalı/kilitli ekran)
+// Flow galerisini güncellemez → FoX önceki prompt'un sonucunu (uyarı kartını da) göremez ve
+// indirme hattı durur. O durumda göndermek "kör" çalışmaktır. Yalnız OKUR (document.visibilityState);
+// sayfaya hiçbir şey söylemez. Dönüş: 'go' | 'waited' | 'stop'.
+async function visibleGate(tabId) {
+  if (await isFlowVisible() !== 'hidden') return 'go';
+  const ok = await paceHoldWhile(tabId, 'hidden', async () => (await isFlowVisible()) === 'hidden', {
+    log:  'The Flow tab is hidden — FoX waits until it is on screen again (nothing is lost)',
+    note: 'FoX is waiting: the Flow tab is hidden or covered. Bring it back on screen to continue.' });
+  if (!ok) return 'stop';
+  await waitInterruptible(tabId, 3000);   // Flow galerisini tazelesin; ona ancak sonra bakılır
+  return running() ? 'waited' : 'stop';
+}
+
+// ── Kaydedilemeyen şey gönderilmez ───────────────────────────────────────────
+// 5 Ekim koşusu: gönderim, indirmenin 25 dakika önüne geçti; Flow dosyaları vermeyi kestikten
+// sonra ~120 prompt daha gönderildi ve hiçbiri kaydedilemedi. Artık indirme hattı her taramada
+// BU KOŞUNUN henüz sonuçlanmamış (inmemiş / vazgeçilmemiş) çıktılarını sayar; gönderim kapısı bu
+// sayı tempo profilinin izin verdiğini aşıyorsa bekler (Dengeli/Dikkatli: tek tek).
+//   open: hattın son taramasında açık çıktı · sent: o andaki sentOutputs · at: tarama zamanı
+// dlBaseKeys: koşu başlarken projede ZATEN duran, sonuçlanmamış tile'lar (eski görseller, eski
+// uyarı kartları). Sayıya girmezler: yoksa dolu bir projede ilk prompt saatlerce bekletilirdi.
+let dlBacklog = { open: 0, sent: 0, at: 0 };
+let dlBaseKeys = null, runSentBase = 0;
+function paceLeadNow() { return dlBacklog.open + (sentOutputs - dlBacklog.sent); }
+function paceBehind() {
+  if (!state.autoDownload || !dlLoopActive || !dlBacklog.at) return false;   // hat yoksa beklenecek bir şey de yok
+  if (Date.now() - dlBacklog.at > LEAD_STALE_MS) return false;               // eski habere dayanıp koşuyu kilitleme
+  const prof = paceProfile();
+  return paceLeadNow() > ((prof ? prof.lead : LEAD_FAST) - 1) * paceCount();
+}
+// Dönüş: 'go' | 'waited' | 'stop'. Bir dinlenme başlarsa (2K/4K dosyaları gelmiyor) beklemeyi
+// bırakır: sendGate baştan döner ve dinlenme, kendi adıyla, tempo kapısında beklenir.
+async function leadGate(tabId) {
+  if (!paceBehind()) return 'go';
+  const ok = await paceHoldWhile(tabId, 'lead', async () => paceBehind() && !(pace.restUntil > Date.now()), {
+    log:  'Waiting for downloads to catch up (' + paceLeadNow() + ' not saved yet) — FoX does not send what it cannot save',
+    note: 'FoX is waiting for downloads to catch up. If this goes on, look at the Flow tab.' });
+  return ok ? 'waited' : 'stop';
+}
+
+// ── Kaydedilemeyen görseller ─────────────────────────────────────────────────
+// "Sonuçlandı" ile "kaydedildi" aynı şey değildir: hat bir görselden vazgeçebilir (indirme
+// başlatılamadı, yarıda kesildi, zaman aşımı). Tek tük olur; art arda DL_MISS_PAUSE tanesi,
+// sorunun tek bir görselde olmadığını gösterir (Flow menüsü değişti, indirmeler engelleniyor…) →
+// koşu duraklar, daha fazla prompt (kredi) harcanmaz. 2K/4K dosyasının gelmemesi burada
+// sayılmaz: o, Flow'un uyarısıdır ve kendi merdiveni vardır (paceUpscaleResult).
+let dlMissStreak = 0;
+async function dlSaveResult(saved, manual) {
+  if (saved) { dlMissStreak = 0; return; }
+  if (++dlMissStreak < DL_MISS_PAUSE || manual || state.status !== 'running') return;
+  dlMissStreak = 0;
+  logEvent('error', DL_MISS_PAUSE + ' images in a row could not be saved — run PAUSED so that no more prompts are spent. ' +
+                    'Look at the Flow tab and at your Downloads folder, then press Resume.');
+  paceNotify('af-downloads', 'FoX could not save ' + DL_MISS_PAUSE + ' images in a row. The run is paused.');
+  state.pauseReason = 'downloads';
+  await handlePause();
+}
+
+// ── 2K/4K dosyaları gelmiyorsa bu da bir uyarıdır ────────────────────────────
+// Flow bir büyütmeyi reddettiğinde bunu galeride kartla söylemiyor: dosya hiç gelmiyor. Tek bir
+// kayıp sıradan bir aksaklık olabilir (eylülde 192 dosyada 1); son UPSCALE_WINDOW isteğin
+// UPSCALE_MISS_LIMIT'i kayıpsa uyarı merdiveninin bir basamağı çıkılır (throttleSignal): hesap
+// dinlenir — gönderim döngüsü de, indirme hattı da, toplu indirme de.
+let upscaleRecent = [];
+let upscaleTries = {};   // görsel kimliği → 2K/4K kaç kez istendi (koşu başında sıfırlanır)
+async function paceUpscaleResult(arrived) {
+  upscaleRecent = upscaleRecent.concat([!!arrived]).slice(-UPSCALE_WINDOW);
+  if (arrived || upscaleRecent.filter(ok => !ok).length < UPSCALE_MISS_LIMIT) return;
+  upscaleRecent = [];
+  await throttleSignal('files');
+}
+
+// İndirme hattı için: 2K/4K indirme Flow'a bir büyütme isteği yaptırır → önce dinlenmeyi, tavanı
+// ve iki istek arasındaki asgari süreyi bekle (boşluk/mola yok). UI kilidi ALINMADAN çağrılır.
+// Dönüş: 'go' (hemen), 'waited' (beklendi → çağıran galeriyi yeniden tarasın), 'stop' (hat artık canlı değil).
+let paceDlHoldUntil = 0;   // indirme hattı tempo yüzünden bekletiliyorsa bitiş zamanı (waitForQuiet okur)
+async function paceDlGate(alive, manual) {
+  await paceReady;
+  let waited = false, told = false;
+  const done = result => {
+    paceDlHoldUntil = 0;
+    if (state.dlWait) { state.dlWait = null; paceTell(); }
+    return result;
+  };
+  for (;;) {
+    const now = Date.now();
+    // Flow'un istediği dinlenme sürerken büyütme de İSTENMEZ — Hızlı tempoda ve toplu indirmede bile.
+    const rest = (pace.restUntil || 0) - now;
+    // FoX koşuyu uyarı yüzünden duraklattıysa OTO hat, kullanıcı Devam diyene kadar bekler
+    // (kullanıcının kendi başlattığı toplu indirme beklemez: onu yalnız dinlenme süresi tutar).
+    const held = (!manual && state.status === 'paused' && state.pauseReason === 'throttle') ? 15000 : 0;
+    const prof = paceProfile();
+    const room = prof ? paceBudgetWaitMs(pace.log, now, paceLimits(prof), 1) : 0;
+    const w = Math.max(rest, held, room, prof ? paceSpaceWaitMs(pace.log, now, prof.space * 1000) : 0);
+    if (w <= 0) return done(waited ? 'waited' : 'go');
+    waited = true;
+    // Koşu yokken (toplu indirme, biten koşunun son dosyaları) bu beklemeyi başka hiçbir şey
+    // göstermez → panele ve Logs'a söyle. Koşu sürerken gönderim döngüsünün satırı zaten görünür.
+    if (state.status !== 'running' && w >= 20000) {
+      state.dlWait = { until: now + w, why: rest >= room ? (pace.restWhy === 'files' ? 'files' : 'cooldown') : 'limit' };
+      paceTell();
+      if (!told && w >= 60000) {
+        told = true;
+        logEvent('pace', 'Downloads are waiting (' + (rest >= room ? 'resting after a warning from Flow' : 'limit reached') +
+                         ') — next 2K/4K file at about ' + clockHM(now + w));
+      }
+    }
+    let left = w + 1000;
+    paceDlHoldUntil = Date.now() + left;
+    while (left > 0) {
+      if (!alive()) return done('stop');
+      // Hat burada beklerken galeriyi taramaz; açık çıktı sayısı azalmış olamaz → "son bakış" tazedir.
+      // (Yoksa uzun bir dinlenmede gönderim kapısı hattı "bayat" sayıp kendiliğinden açılırdı.)
+      if (dlBacklog.at) dlBacklog.at = Date.now();
+      const step = Math.min(2000, left);
+      await pageSleep(state.tabId, step);
+      left -= step;
+    }
+  }
+}
+
+// Gönderimi, son korumalı istekten yeterince SONRA yapar. UI kilidi İÇİNDE çağrılır: kilit
+// bizdeyken indirme hattı araya bir büyütme isteği sokamaz (o da isteğini kilit içinde kaydeder).
+async function sendSpaced(tabId) {
+  const w = paceSpaceLeft();
+  if (w > 0) await waitInterruptible(tabId, w);
+  if (!running()) return false;
+  return await sendPromptTrusted(tabId);
+}
+
+// Her gönderimden ÖNCE (ana döngü + onarım). Sıra bilinçlidir:
+//   1) tempo — dinlenme, mola, boşluk, tavan: uzun beklemeler burada geçer;
+//   2) Flow sekmesi görünüyor mu (FoX kör göndermez);
+//   3) Flow yeni bir uyarı verdi mi — boşluktan SONRA bakılır: önceki prompt'un sonucu artık
+//      bellidir (eskiden boşluktan ÖNCE bakılıyordu; uyarı bir prompt geç fark ediliyordu);
+//   4) indirmeler yetişti mi.
+// Biri beklettiyse ya da arada bir dinlenme başladıysa baştan bakılır: aradan dakikalar geçmiş
+// olabilir. Tur yalnız GERÇEK bir beklemeden sonra yinelenir, bu yüzden boşa dönemez.
+// false = koşu durdu/duraklatıldı.
+async function sendGate(tabId) {
+  const flagBefore = pace.flagAt;
+  for (;;) {
+    if (!(await paceGate(tabId))) return false;
+    const seen = await visibleGate(tabId);
+    if (seen === 'stop') return false;
+    const cooledBefore = throttleCooledAt;
+    if (!(await throttleGate(tabId))) return false;
+    const lead = await leadGate(tabId);
+    if (lead === 'stop') return false;
+    if (seen === 'go' && lead === 'go' && throttleCooledAt === cooledBefore && !(pace.restUntil > Date.now())) break;
+  }
+  // Kapıdan uyarısız geçen her gönderim, bir öncekinin temiz bittiğini gösterir.
+  if (pace.flagAt === flagBefore) throttleClean();
+  return true;
+}
+
+// Art arda STUCK_SKIPS gönderim olmuyorsa (prompt atlandı ya da gönderim onaylanmadı) sorun
+// prompt'ta değil Flow'dadır: arayüz değişti, oturum düştü, Flow girdiyi kabul etmiyor. Eskiden
+// kuyruğun TAMAMI "atlandı" diye tüketiliyordu; insan temposunda bu, saatlerce boşa deneme (ve
+// belki onlarca boşa istek) demek. Koşu duraklar; Devam aynı yerden sürer.
+async function pauseStuck() {
+  logEvent('error', 'Flow did not take the last ' + STUCK_SKIPS + ' prompts — run PAUSED. Look at the Flow tab ' +
+                    '(still signed in? project open? is it generating?), then press Resume.');
+  paceNotify('af-stuck', 'Flow did not take the last ' + STUCK_SKIPS + ' prompts. The run is paused — look at the Flow tab.');
+  state.pauseReason = 'stuck';
+  await handlePause();
+}
+
+// Uzun koşularda ekran kapanmasın: sessiz modda FoX yalnız Flow sekmesi GÖRÜNÜRKEN çalışır;
+// ekran kapanınca ya da kilitlenince sayfa "gizli" olur ve koşu bekler. Yalnız bir koşu ya da
+// toplu indirme sürerken istenir, biter bitmez bırakılır.
+function keepAwake(on) {
+  try {
+    if (!chrome.power) return;
+    if (on) chrome.power.requestKeepAwake('display'); else chrome.power.releaseKeepAwake();
+  } catch (_) {}
+}
+// İstek DURUMDAN türetilir (dağınık aç/kapa çağrıları yerine): bir koşu sürüyorsa ya da kullanıcının
+// başlattığı toplu indirme çalışıyorsa açık, değilse kapalı. Durum değiştiren her yerde çağrılır.
+function syncKeepAwake() {
+  keepAwake(state.status === 'running' || (dlLoopActive && !!state.bulkDownloading));
+}
 
 let state = {
   status: 'idle', prompts: [], currentIndex: 0,
@@ -371,6 +875,19 @@ chrome.downloads.onChanged.addListener((delta) => {
 // ── Messages ───────────────────────────────────────────
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg.action) {
+    case 'foxTrustedClick': {
+      // Yalnız FoX'un sürdüğü Flow sekmesinden ve yalnız kendi ürettiğimiz işaret biçimiyle
+      // (seçici enjeksiyonu yok). withUi ALINMAZ: istek, kilidi zaten tutan bir sayfa
+      // fonksiyonunun içinden gelir — kilit beklemek kilitlenme olurdu.
+      const tabId = _sender && _sender.tab && _sender.tab.id;
+      if (tabId == null || tabId !== state.tabId || state.status !== 'running' ||
+          !/^f[a-z0-9]{4,16}$/.test(msg.id || '')) {
+        sendResponse({ ok: false }); return false;
+      }
+      cdpClickNode(tabId, '[data-fox-t="' + msg.id + '"]', msg.count === 2 ? 2 : 1)
+        .then(ok => sendResponse({ ok })).catch(() => sendResponse({ ok: false }));
+      return true;
+    }
     case 'start':
       handleStart(msg);
       sendResponse({ success: true });
@@ -379,8 +896,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     case 'resume':   handleResume().then(sendResponse); return true;
     case 'stop':     handleStop().then(sendResponse);   return true;
     case 'getState': sendResponse({ ...state });        return false;
+    case 'setPace':   // panel, koşu sürerken tempoyu değiştirdi
+      if (msg.pace === 'off' || PACE_PROFILES[msg.pace]) {
+        state.pace = msg.pace;
+        logEvent('pace', 'Pace set to ' + (msg.pace === 'off' ? 'Fast' : msg.pace === 'careful' ? 'Careful' : 'Steady'));
+        persist().catch(() => {});
+        broadcast();
+      }
+      sendResponse({ success: true, pace: state.pace });
+      return false;
     case 'readGenOptions':
       handleReadGenOptions(msg).then(sendResponse).catch(e => sendResponse({ success: false, error: e.message }));
+      return true;
+    case 'retryFailed':   // panel: düzeltilmiş, üretilemeyen promptları aynı projede yeniden üret
+      handleRetryFailed(msg).then(sendResponse).catch(e => sendResponse({ success: false, error: e.message }));
       return true;
     case 'downloadAll':
       handleDownloadAll(msg).then(sendResponse).catch(e => sendResponse({ success: false, error: e.message }));
@@ -399,6 +928,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           disarmFilenameListener();  // stop naming other extensions' downloads
           state.bulkDownloading = false;
           restoreZoomIfForced();  // takılı pipeline finally'ye ulaşamasa da zoom'u geri al
+          syncKeepAwake();        // …ve ekranı açık tutma isteğini duruma göre bırak
           try { persist(); broadcast(); } catch (_) {}
           console.log('[FoX][DL] cancelDownloadAll → durum zorla sıfırlandı');
         }
@@ -420,6 +950,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           state.autoDlActive = false;
           state.bulkDownloading = false;
           restoreZoomIfForced();
+          syncKeepAwake();
           try { persist(); broadcast(); } catch (_) {}
           console.log('[FoX][DL] stopAutoDownload → durum zorla sıfırlandı');
         }
@@ -538,11 +1069,25 @@ async function handleStart(msg) {
       console.warn('[FoX] afStartRefs IDB okunamadı:', e && e.message);
     }
   }
+  // Az önce gönderim yapıldıysa (Durdur → Başlat) mola sayacı korunur; aynı sekme ve projedeyse
+  // uyarı taban çizgisi ve merdiven de: FoX'un henüz bakmadığı bir uyarı "eski kart" sayılıp
+  // yutulmasın, başlamış bir mola atlanmasın.
+  await paceReady;
+  const paceRecent   = Date.now() - pace.lastSendAt < THROTTLE_RECENT_MS;
+  const paceSameSpot = paceRecent && state.tabId === msg.tabId &&
+                       projectKey(state.genUrl || '') === projectKey(msg.flowUrl || '');
+  const paceCarry    = paceRecent
+    ? { sends: state.paceSends || 0, after: state.paceBreakAfter || 0, until: state.paceBreakUntil || 0 }
+    : { sends: 0, after: 0, until: 0 };
   state = {
     status: 'running', prompts: msg.prompts, currentIndex: 0,
     // Per-prompt file names taken from "1.1 || ..." lines in the prompt box.
     // Empty string at an index = number that prompt by its position instead.
     promptLabels: Array.isArray(msg.promptLabels) ? msg.promptLabels : [],
+    // Prompt başına görsel boyutu ("1.2 [9:16] || …" etiketi). '' = KURULUM'daki boyut. Yalnız
+    // bilinen kodlar kabul edilir; hiç etiket yoksa FoX boyut ayarına hiç dokunmaz.
+    promptAspects: Array.isArray(msg.promptAspects) ? msg.promptAspects.map(a => (ASPECT_LABELS[a] ? a : '')) : [],
+    curAspect: '',      // Flow'da şu an seçili olduğu DOĞRULANMIŞ boyut ('' = bilinmiyor)
     // ── Run clock (drives the elapsed/remaining readout in the panel) ──
     startedAt:  Date.now(),
     finishedAt: null,
@@ -553,6 +1098,11 @@ async function handleStart(msg) {
                        // generation and download together, which is what the
                        // user actually waits for.
     interval: msg.interval, tabId: msg.tabId,
+    // İnsan temposu: 'steady' | 'careful' | 'off' (Hızlı). Eksik/bilinmeyen → güvenli varsayılan.
+    pace: (msg.pace === 'off' || PACE_PROFILES[msg.pace]) ? msg.pace : 'steady',
+    paceSends: paceCarry.sends, paceBreakAfter: paceCarry.after, paceBreakUntil: paceCarry.until,
+    paceBreaks: 0, paceNextAt: 0, paceLimitTold: false, paceSlow: 1,
+    paceWait: null, dlWait: null, pauseReason: '', pauseWhy: '', paceRestUntil: 0,
     genUrl: msg.flowUrl || '', // üretim hangi projede yapıldı → "Sonradan indir" numarası için
     currentUsage: msg.currentUsage || 0, currentPrompt: msg.prompts[0] || '',
     refImages:    msg.refImagesAll || msg.refImages || [],
@@ -611,6 +1161,8 @@ async function handleStart(msg) {
     prevZoom: 1,         // oto indirme açıkken zoom %33'e çekilir; bitince bu değere döner
     zoomForced: false    // zoom %33'e zorlandı mı (çıkışta geri almak için)
   };
+  // Bu koşunun indirme klasörü: sonraki "Sonradan indir" aynı proje ve kalitede buradan devam eder.
+  state.dlFolderInfo = { folder: state.dlFolder, project: projectKey(state.genUrl || ''), img: state.dlQualityImg, vid: state.dlQualityVid };
   // v119: VİDEO alt sekmesini (Kareler/Malzemeler) üretim ayarlarıyla BİRLİKTE uygula.
   // Flow bu seçimi proje içinde hatırlıyor → kullanıcı Flow'da Kareler'de bırakmışsa
   // Malzemeler akışı "+" bulamıyordu (destek maillerinin kök nedeni). Artık akış başında
@@ -626,8 +1178,15 @@ async function handleStart(msg) {
   await persist();
   broadcast();
   netTeleCnt = 0; netTeleSeen = new Set(); // v114: NET telemetri tavanı her koşuda tazelenir
+  cdpDisabled = false; composerDiagCount = 0; // güvenilir girdi + teşhis dökümü her koşuda tazelenir
+  if (!paceSameSpot) { throttleBaselined = false; throttleKnown = new Set(); throttleStreak = 0; throttleCleanSends = 0; }
+  upscaleRecent = []; upscaleTries = {}; dlMissStreak = 0;              // (Flow'un istediği dinlenme ise SÜRER: pace.restUntil)
+  dlBacklog = { open: 0, sent: sentOutputs, at: 0 };                    // indirme hattı ilk taramasını yapana dek "geride" sayılmaz
+  dlBaseKeys = null; runSentBase = sentOutputs;                         // projede zaten duranlar ilk taramada ayrılır
   logEvent('start', `Flow started — ${state.prompts.length} prompts | mod:` +
     state.frameMode + ' | ' + AF_BUILD);
+  await paceRunStart();   // eski işareti unut; koşunun temposunu ve geçmişini Logs'a yaz
+  syncKeepAwake();        // koşu boyunca ekran açık kalsın (sayfa görünür kalmalı)
   await setTabAutoDiscard(state.tabId, false); // arka plandayken Bellek Tasarrufu sekmeyi atmasın
   // OTO İNDİRME AÇIK → sayfa zoom'unu %33'e çek. Flow galeriyi SANALLAŞTIRIYOR (ekran-dışı
   // tile'ları DOM'dan atar) → pipeline tile'ları göremeyip indirme sırası/numarası şaşırır.
@@ -694,6 +1253,7 @@ async function handlePause() {
   if (state.status !== 'running') return { success: false };
   chrome.alarms.clear('af-resume');
   state.status = 'paused'; // çalışan döngü bir sonraki kontrol noktasında durur
+  syncKeepAwake();
   if (!state.pausedAt) state.pausedAt = Date.now();  // paused time is not elapsed time
   broadcast();
   persist().catch(() => {});
@@ -701,9 +1261,19 @@ async function handlePause() {
 }
 
 async function handleResume() {
+  await initReady;   // SW yeni uyandıysa durum depodan yüklenmeden karar verme
   if (state.status !== 'paused') return { success: false };
   if (state.pausedAt) { state.pausedMs = (state.pausedMs || 0) + (Date.now() - state.pausedAt); state.pausedAt = null; }
+  state.pauseReason = ''; state.pauseWhy = '';
   state.status = 'running';
+  syncKeepAwake();
+  // Uzun bir duraklamada indirme hattı kapanıp zoom'u geri alır; %33 yalnız Başlat'ta
+  // zorlanıyordu → Devam'dan sonra galeri sanallaşıp indirme sırası/numarası bozulabiliyordu.
+  // (FoX'un kendi "olağan dışı etkinlik" duraklatması tam da böyle uzun bir duraklamadır.)
+  if (state.autoDownload && state.tabId && !state.zoomForced) {
+    state.zoomForced = true;
+    await setAutoZoom(state.tabId, 0.33);
+  }
   broadcast();
   persist().catch(() => {});
   runAutomation(); // döngüyü mevcut indeksten yeniden başlat
@@ -715,6 +1285,9 @@ async function handleStop() {
   chrome.alarms.clear('af-next');
   chrome.alarms.clear('af-resume');
   state.status = 'idle'; // çalışan döngü duracak
+  state.paceWait = null; state.pauseReason = '';
+  syncKeepAwake();
+  await cdpDetach(state.tabId); // "hata ayıklanıyor" çubuğu kalksın
   await restoreZoomIfForced(); // %33'e zorlanan zoom'u geri al (bayrak guard'lı)
   await setTabAutoDiscard(state.tabId, true); // akış durdu → sekme yeniden atılabilir
   await persist(); broadcast();
@@ -769,10 +1342,17 @@ async function runAutomationInner() {
   try {
     const tabId = state.tabId;
     await installPageWaitHelper(tabId); // sekme arka plana düşse de sayfa-içi beklemeler kısılmasın
+    // Taban çizgisi YALNIZ yeni koşuda alınır (handleStart sıfırlar). "Devam"da basamak korunur:
+    // FoX'un kendi duraklatmasından sonra Devam'a basmak soğuma merdivenini baştan başlatmasın.
+    if (!throttleBaselined) await throttleBaseline(tabId);
+    // Güvenilir tıklama köprüsü (content.js) bu eklenti örneğinden canlı olsun
+    try { await chrome.scripting.executeScript({ target: { tabId }, files: ['content/content.js'] }); } catch (_) {}
+    // SW yükleme ortasında öldüyse dosya seçici engeli açık kalmış olabilir → koşu başında kapat
+    if (state.refImages && state.refImages.length) { try { await setChooserIntercept(tabId, false); } catch (_) {} }
     await setPageVideoOnly(tabId, state.videoOnly); // VİDEO üretimi → indirmede referans görselleri atla
     // v113: ağ telemetri sarmalayıcısını üretim başında da kur (generate çağrılarının
     // yanıtları da yakalansın; idempotent, salt teşhis)
-    try { await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: flowNetTap }); } catch (_) {}
+    if (!QUIET_PAGE) { try { await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: flowNetTap }); } catch (_) {} }
     const hasRefs = () => state.refImages && state.refImages.length > 0;
     // v119: Kareler yolu mu? (başlangıç/bitiş karesi) — değilse eski Malzemeler yolu.
     const framesMode = !!state.frameMode && state.frameMode !== 'ingredients';
@@ -781,6 +1361,7 @@ async function runAutomationInner() {
     // ("sınırsız prompt" için şart). Sahte-başarı DEĞİL — açıkça ATLANDI loglanır.
     let sendFailIdx = -1, sendFailCount = 0;
     const SEND_MAX = 8;
+    let stuckSkips = 0;   // art arda olmayan gönderimler: atlanan prompt ya da onaylanmayan gönderim (başarıda sıfırlanır) — bkz. pauseStuck
     // Yapıştırma için de AYNI koruma: editör hiç bulunamazsa (Flow DOM değişikliği vb.)
     // eski kod AYNI promptu sonsuza dek yeniden deniyordu → tüm parti kilitleniyordu.
     let pasteFailIdx = -1, pasteFailCount = 0;
@@ -800,6 +1381,7 @@ async function runAutomationInner() {
         agentInFlight = true;
         try {
           console.log('[FoX] Ajan modu kontrol ediliyor (gerekiyorsa kapatılıyor)...');
+          await withUi(() => ensureAgentOffTrusted(tabId));
           await withUi(() => runFunc(tabId, ensureNormalModeOnFlow));
           state.agentHandled = true;
           await persist();
@@ -813,12 +1395,30 @@ async function runAutomationInner() {
         genInFlight = true;
         try {
           console.log('[FoX] Üretim ayarları uygulanıyor:', JSON.stringify(state.genSettings));
-          await withUi(() => runFuncResult(tabId, applyGenerationSettings, [state.genSettings]));
+          const ga = await withUi(() => runFuncRaw(tabId, applyGenerationSettings, [state.genSettings]));
+          if (!ga || !ga.success) {
+            logEvent('error', 'Could not open Flow\'s settings — the model, size and count from SETUP may not be applied. Check them in Flow.');
+          } else if (ga.modelMissing) {
+            logEvent('error', 'Model "' + ga.modelMissing + '" is not in Flow\'s list any more — Flow kept its current model. Pick the model again in SETUP.');
+          } else if (ga.model) {
+            logEvent('start', 'Model: ' + ga.model);
+          }
           state.genApplied = true;
           await persist();
         } finally { genInFlight = false; }
         if (!running()) break;
       }
+
+      // 0.8) Gönderim kapısı: tempo (dinlenme, mola, boşluk, tavan) → Flow sekmesi görünür mü →
+      //      Flow yeni bir uyarı verdi mi → indirmeler yetişti mi. Gerekirse koşuyu duraklatır.
+      if (!(await sendGate(tabId))) break;
+
+      // 0.9) Flow düzenleyicide kaldıysa (galeri kartına tıklanmış) önce projeye dön.
+      await withUi(() => ensureProjectView(tabId));
+      if (!running()) break;
+      // 0.95) Bu prompt başka bir boyut istiyorsa Flow'un boyut ayarını değiştir (yalnız değişince).
+      await ensureAspect(tabId, idx);
+      if (!running()) break;
 
       // 1) Referans hazırlığı — 20'ŞERLİ PARTİ HALİNDE (Flow tek seçimde ~20 kabul ediyor).
       //    Bu prompt'un ait olduğu 20'lik partinin görselleri henüz yüklenmediyse YALNIZ o
@@ -853,7 +1453,7 @@ async function runAutomationInner() {
             if (framesMode) await withUi(() => runFuncResult(tabId, switchVideoSubTab, ['VIDEO_REFERENCES']));
             let up = null;
             for (let ci = 0; ci < chunks.length; ci++) {
-              up = await withUi(() => runFuncRaw(tabId, uploadRefImagesToFlow, [chunks[ci]]));
+              up = await withUi(() => uploadRefsTrusted(tabId, chunks[ci]));
               // TEŞHİS: kaç dosya enjekte edildi / Flow kaç tane gösterdi
               if (up) logEvent('ref', 'UPLOAD diag (parti #' + partNo +
                 (chunks.length > 1 ? ' · ' + (ci + 1) + '/' + chunks.length : '') + ') — requested:' + (up.requested ?? '?') +
@@ -931,7 +1531,7 @@ async function runAutomationInner() {
       // 3) 1 sn sonra promptu yapıştır (GÖNDERMEDEN)
       await pageSleep(tabId, 1000);
       console.log('[FoX] Prompt yapıştırılıyor #', idx, ':', prompt.slice(0, 40));
-      const pasted = await withUi(() => runFuncResult(tabId, stagePromptToFlow, [prompt]));
+      const pasted = await withUi(() => stagePromptTrusted(tabId, prompt));
       if (!pasted) {
         pasteFailCount = (pasteFailIdx === idx) ? pasteFailCount + 1 : 1;
         pasteFailIdx = idx;
@@ -942,6 +1542,7 @@ async function runAutomationInner() {
           state.skippedPrompts[idx] = true; // Queue sekmesi kırmızı gösterir
           state.currentIndex++; pasteFailCount = 0; pasteFailIdx = -1;
           await persist(); broadcast();
+          if (++stuckSkips >= STUCK_SKIPS) { await pauseStuck(); break; }
           continue;
         }
         console.warn('[FoX] Prompt yapıştırılamadı (deneme ' + pasteFailCount + '/' + PASTE_MAX + '), 3 sn sonra tekrar');
@@ -954,11 +1555,15 @@ async function runAutomationInner() {
       // 4) Bekleme — yapıştırmadan SONRA sayılır.
       //    İlk prompt: 1 sn. Sonrakiler: kullanıcı aralığından RASTGELE bir değer
       //    ([n, n+INTERVAL_SPREAD]) — sabit ritim yerine değişken tempo.
+      //    İnsan temposunda asıl boşluk KAPIDA (sendGate) beklendi; burada yalnız kısa bir
+      //    "yapıştır, bak, gönder" duraklaması kalır.
+      const paceProf = paceProfile();
       const waitBase = Math.max(1, state.interval || 1);
       const waitSec  = (idx === 0) ? 1
+        : paceProf ? pacePick(paceProf.look[0], paceProf.look[1], Math.random)
         : waitBase + Math.floor(Math.random() * (INTERVAL_SPREAD + 1));
       console.log('[FoX] Gönderim için bekleniyor:', waitSec, 'sn' +
-        (idx === 0 ? '' : ' (' + waitBase + '-' + (waitBase + INTERVAL_SPREAD) + ' rastgele)'));
+        (idx === 0 || paceProf ? '' : ' (' + waitBase + '-' + (waitBase + INTERVAL_SPREAD) + ' rastgele)'));
       await waitInterruptible(tabId, waitSec * 1000);
       if (!running()) break;
 
@@ -967,8 +1572,14 @@ async function runAutomationInner() {
 
       // 6) Gönder
       console.log('[FoX] Gönderiliyor #', idx);
-      const sent = await withUi(() => runFuncResult(tabId, clickSendOnFlow));
+      // Hızlı tempoda kapı uyarıya bekleme süresinden ÖNCE baktı → göndermeden hemen önce bir kez daha.
+      if (!paceProf && !(await throttleGate(tabId))) break;
+      const sentBefore = sentOutputs;
+      const sent = await withUi(() => sendSpaced(tabId));
       if (!sent) {
+        // Girdi Flow'a gitti ama onaylanamadı: bu da gerçek bir istek olabilir. Art arda STUCK_SKIPS
+        // kez olursa (8 deneme × 3 prompt beklenmeden) koşu duraklar.
+        if (sentOutputs !== sentBefore && ++stuckSkips >= STUCK_SKIPS) { await pauseStuck(); break; }
         sendFailCount = (sendFailIdx === idx) ? sendFailCount + 1 : 1;
         sendFailIdx = idx;
         if (sendFailCount >= SEND_MAX) {
@@ -978,13 +1589,14 @@ async function runAutomationInner() {
           state.skippedPrompts[idx] = true; // Queue sekmesi kırmızı gösterir
           state.currentIndex++; sendFailCount = 0; sendFailIdx = -1;
           await persist(); broadcast();
+          if (++stuckSkips >= STUCK_SKIPS) { await pauseStuck(); break; }
           continue;
         }
         console.warn('[FoX] Gönderilemedi (#' + (idx + 1) + ', deneme ' + sendFailCount + '/' + SEND_MAX + '), 3 sn sonra tekrar');
         await pageSleep(tabId, 3000);
         continue; // aynı prompt yeniden denenir (referanslar zaten ekli)
       }
-      sendFailCount = 0; sendFailIdx = -1; // başarılı → sayaç sıfırla
+      sendFailCount = 0; sendFailIdx = -1; stuckSkips = 0; // başarılı → sayaçlar sıfırla
 
       // 7) İlerle
       if (!state.promptSentAt) state.promptSentAt = {};
@@ -1007,6 +1619,7 @@ async function runAutomationInner() {
       // üretildiğini ve (oto indirme açıksa) diskte olduğunu doğrula; eksik varsa
       // yeniden üret / yeniden indir. complete() ancak ondan sonra çağrılır → panel
       // "Tamamlandı" demeden ve saat durmadan önce iş GERÇEKTEN biter.
+      state.paceWait = null; paceTell();   // son prompt gitti: "sonraki prompt için bekleniyor" satırı kalmasın
       await verifyAndRepair(tabId, framesMode);
       if (state.status === 'running') await complete();
     }
@@ -1020,6 +1633,181 @@ async function runAutomationInner() {
 }
 
 function running() { return state.status === 'running'; }
+
+// ── Flow'un uyarısı: kartlar ve tek merdiven ─────────────────────────────────
+// throttleKnown: BAKILMIŞ "olağan dışı etkinlik" kartlarının kimlikleri. Yeni uyarı = galerinin
+// EN YENİ ucunda, kimliği bilinmeyen bir kart. (Eskiden kart SAYISI karşılaştırılıyordu: bir kart
+// DOM'dan çıkıp geri gelince — galeri sanallaşması, sayfa yenilenmesi — "yeni uyarı" sanılıyordu.
+// Dinlenmeler artık 30-120 dk ve yavaşlama 12 saat olduğundan böyle bir yanlış alarm pahalıdır.)
+// throttleCooledAt: son dinlenmenin bittiği an (sendGate "az önce dinlenildi mi?" diye bakar).
+let throttleKnown = new Set(), throttleStreak = 0, throttleCleanSends = 0, throttleBaselined = false, throttleCooledAt = 0;
+
+// Galerideki uyarı kartları: { key, newest }. newest = en yeni birkaç çıktıdan biri (az önce
+// gönderilen prompt'un reddi her zaman oradadır). null = sayfa okunamadı (karar verilmez).
+async function readThrottleCards(tabId) {
+  let tiles;
+  try { tiles = await collectTilesNow(tabId); } catch (_) { return null; }
+  // Sayfa okunamadığında tarama BOŞ döner (hata yutulur). Daha önce kart görmüşken "hiç tile
+  // yok" okunamayan sayfa demektir; bunu "kartlar gitti" diye okumak sonra sahte alarm üretirdi.
+  if (!tiles.length && throttleKnown.size > 0) return null;
+  const real = tiles.filter(t => t.state !== 'reference');
+  const edge = real.length - Math.max(3, paceCount() * 2);
+  const cards = [];
+  real.forEach((t, i) => {
+    if (t.state === 'failed' && t.failKind === 'throttle') cards.push({ key: t.key || ('p:' + i), newest: i >= edge });
+  });
+  return cards;
+}
+// Koşu başında projede ZATEN duran kartlar geçmiştir, uyarı değil.
+async function throttleBaseline(tabId) {
+  const cards = await readThrottleCards(tabId);
+  if (!cards) return;                               // okunamadı → ilk kapıda yeniden denenir
+  throttleKnown = new Set(cards.map(c => c.key));
+  throttleBaselined = true;
+}
+// Kapıdan uyarısız geçen gönderimler sayılır: 10 temiz gönderim merdiveni başa alır.
+function throttleClean() {
+  if (++throttleCleanSends >= 10) { throttleStreak = 0; throttleCleanSends = 0; }
+}
+
+// İki işaret AYNI merdiveni çıkar: galeride yeni bir kart ('card') ve gelmeyen 2K/4K dosyaları
+// ('files'). Her basamak dinlenmeyi HESAP belleğine yazar (pace.restUntil): o saate dek gönderim
+// döngüsü de indirme hattı da Flow'dan bir şey istemez; Duraklat/Durdur → Başlat ya da SW yeniden
+// başlaması onu kısaltamaz. Merdiven bittiyse koşu duraklatılır ve 2 saatlik dinlenme başlar.
+// Dönüş: 'rest' | 'pause'. Bekleme burada YAPILMAZ (indirme hattından da çağrılır).
+async function throttleSignal(why) {
+  await paceFlag(why);
+  throttleCleanSends = 0;
+  const last = throttleStreak >= COOLDOWN_STEPS_MIN.length;
+  const min  = last ? PACE_PAUSE_REST_MIN : COOLDOWN_STEPS_MIN[throttleStreak++];
+  pace.restUntil = Date.now() + min * 60000;
+  pace.restWhy   = why;
+  await paceSave();
+  const until = clockHM(pace.restUntil);
+  if (!last) {
+    logEvent('error', (why === 'files' ? '2K/4K files are not arriving' : 'Flow reported "unusual activity"') +
+                      ' — nothing is sent for ' + min + ' min, until about ' + until +
+                      ' (rest ' + throttleStreak + '/' + COOLDOWN_STEPS_MIN.length + ')');
+    return 'rest';
+  }
+  const what = why === 'files' ? '2K/4K files keep failing to arrive' : 'Flow keeps reporting "unusual activity"';
+  if (state.status !== 'running') {                 // toplu indirme: duraklatılacak bir koşu yok
+    logEvent('error', what + ' — FoX will not ask Flow for anything before ' + until + '.');
+    return 'rest';
+  }
+  logEvent('error', what + ' — run PAUSED to protect your account. FoX will not send anything before ' + until +
+                    '. You can press Resume whenever you like: it waits until then by itself.');
+  paceNotify('af-throttle', (why === 'files' ? '2K/4K files keep failing to arrive.' : 'Flow reported unusual activity several times.') +
+                            ' The run is paused; FoX will not send again before ' + until + '.');
+  state.pauseReason   = 'throttle';       // panel "FoX duraklattı" nedenini göstersin (Devam'da silinir)
+  state.pauseWhy      = why;              // …hangi işaret yüzünden
+  state.paceRestUntil = pace.restUntil;   // …ve dinlenmenin ne zaman bittiğini
+  await handlePause();
+  return 'pause';
+}
+
+// Her gönderimden ÖNCE, sendGate içinden çağrılır (ana döngü + onarım; Hızlı tempoda ayrıca
+// bekleme süresinden sonra): galerinin en yeni ucunda bakılmamış bir uyarı kartı var mı?
+// UI kilidi DIŞINDA çağrılır: dinlenme dakikalarca sürer ve indirme hattı bu sırada çalışmalı.
+async function throttleGate(tabId) {
+  const cards = await readThrottleCards(tabId);
+  if (!cards) return running();
+  if (!throttleBaselined) {                         // koşu başında okunamamıştı: şimdi gördüğümüz geçmiştir
+    throttleKnown = new Set(cards.map(c => c.key));
+    throttleBaselined = true;
+    return running();
+  }
+  const fresh = cards.some(c => c.newest && !throttleKnown.has(c.key));
+  cards.forEach(c => throttleKnown.add(c.key));
+  if (!fresh) return running();
+  if ((await throttleSignal('card')) === 'pause') return false;
+  await paceHold(tabId, pace.restUntil - Date.now(), 'cooldown');   // panel nedeni ve bitiş saatini gösterir
+  throttleCooledAt = Date.now();
+  const after = await readThrottleCards(tabId);     // dinlenirken beliren her kart da artık bakılmıştır
+  if (after) after.forEach(c => throttleKnown.add(c.key));
+  return running();   // SON await'ten sonra bakılır: arada Duraklat → Devam geldiyse koşu canlıdır
+}
+
+// Referans yüklemesi: dosya seçici devrini açar, sayfa fonksiyonunu çalıştırır, kapatır.
+// Hiçbir dosya verilemezse picker'ın kısa dökümü kalıcı loga yazılır (PICKER …) —
+// Flow arayüzü yine değişirse tahmin etmeden okunabilsin diye.
+async function uploadRefsTrusted(tabId, names) {
+  chooserFiles = (state.refImages || []).filter(im => names.includes(im.name));
+  const intercept = await setChooserIntercept(tabId, true);
+  try {
+    const up = await runFuncRaw(tabId, uploadRefImagesToFlow, [names]);
+    if (!up || !up.injected) {
+      const d = await runFuncRaw(tabId, flowPickerDiag, []);
+      logEvent('diag', 'PICKER upload failed (intercept:' + intercept + ') ' + JSON.stringify(d).slice(0, 2200));
+    }
+    return up;
+  } finally {
+    chooserFiles = null;
+    if (intercept) await setChooserIntercept(tabId, false);
+  }
+}
+
+// Picker/menü dökümü (MAIN world, salt okuma): görünen diyalog/menüler ve içlerindeki
+// butonlar + sayfadaki file input sayısı + kompozitördeki "+" adayları.
+function flowPickerDiag() {
+  const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const desc = b => ({ a: (b.getAttribute('aria-label') || '').slice(0, 30),
+    t: (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 28),
+    hp: b.getAttribute('aria-haspopup') || '', w: Math.round(b.getBoundingClientRect().width) });
+  const pops = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')].filter(vis);
+  const H = window.innerHeight;
+  return {
+    fileInputs: document.querySelectorAll('input[type="file"]').length,
+    popups: pops.slice(0, 3).map(p => ({ role: p.getAttribute('role') || p.tagName.toLowerCase(),
+      w: Math.round(p.getBoundingClientRect().width), h: Math.round(p.getBoundingClientRect().height),
+      buttons: [...p.querySelectorAll('button, [role="button"], [role="menuitem"], [role="option"]')].filter(vis).slice(0, 14).map(desc) })),
+    composerButtons: [...document.querySelectorAll('button, [role="button"]')].filter(vis)
+      .filter(b => b.getBoundingClientRect().top > H * 0.6).slice(0, 12).map(desc)
+  };
+}
+
+// Flow'un görsel DÜZENLEYİCİSİNDEN (/edit/…) çık. Orada her prompt yeni görsel üretmez,
+// açık görseli (ve önceki sonucu) düzenler — sonuçlar zincirlenir. Galerideki bir karta
+// tıklanınca oraya düşülür. Önce "Done"/geri okuna gerçek tıklama, olmazsa proje adresine dön.
+function flowMarkEditExit() {
+  document.querySelectorAll('[data-fox-exit]').forEach(e => e.removeAttribute('data-fox-exit'));
+  const vis = b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const btns = [...document.querySelectorAll('button, [role="button"], a')].filter(vis);
+  const DONE = /^(done|bitti|tamam|fertig|terminé|listo|fatto|concluído|concluido|готово|完成|完了|완료)$/i;
+  const t = b => (b.textContent || '').replace(/\s+/g, ' ').trim();
+  const pick = btns.find(b => DONE.test(t(b)) || DONE.test((b.getAttribute('aria-label') || '').trim())) ||
+               btns.find(b => /^arrow_back$/.test(t(b).toLowerCase()) ||
+                              /^(back|geri|zurück|retour|atrás|indietro|назад)$/i.test((b.getAttribute('aria-label') || '').trim()));
+  if (!pick) return { marked: false };
+  pick.setAttribute('data-fox-exit', '1');
+  return { marked: true, label: (pick.getAttribute('aria-label') || t(pick)).slice(0, 30) };
+}
+
+async function ensureProjectView(tabId) {
+  const inEditor = async () => { try { return /\/edit\//.test((await chrome.tabs.get(tabId)).url || ''); } catch (_) { return false; } };
+  if (!(await inEditor())) return;
+  const m = await runFuncRaw(tabId, flowMarkEditExit, []);
+  logEvent('diag', 'Flow was in the image editor — leaving it' + (m && m.marked ? ' ("' + m.label + '")' : ''));
+  if (m && m.marked) {
+    await cdpClickNode(tabId, '[data-fox-exit="1"]', 1);
+    for (let i = 0; i < 8 && await inEditor(); i++) await pageSleep(tabId, 500);
+  }
+  if (await inEditor()) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      await chrome.tabs.update(tabId, { url: tab.url.replace(/\/edit\/.*$/, '') });
+      for (let i = 0; i < 30; i++) {
+        await pageSleep(tabId, 500);
+        const tt = await chrome.tabs.get(tabId);
+        if (tt.status === 'complete' && !/\/edit\//.test(tt.url || '')) break;
+      }
+      await installPageWaitHelper(tabId);   // sayfa yeniden yüklendi → sayfa-içi yardımcılar ve
+      await transferRefs(tabId);            // referans verisi yeniden kurulur
+      await pageSleep(tabId, 2000);
+    } catch (_) {}
+  }
+  if (await inEditor()) logEvent('error', 'Flow is still in the image editor — press "Done" in Flow; prompts would edit the open image');
+}
 
 // Referans görsel verisini (dataUrl) sayfaya aktar
 async function transferRefs(tabId) {
@@ -1068,6 +1856,176 @@ async function runFuncRaw(tabId, fn, args) {
   } catch (e) { console.warn('[FoX] exec err', fn.name, e.message); return null; }
 }
 
+// ── GÜVENİLİR GİRDİ (chrome.debugger / DevTools protokolü) ─────────────────
+// 24 Eylül'de Flow arayüzü değişti: koşu ilk gönderimden ÖNCE takıldı (log: "start",
+// sonra hiçbir şey). Aynı sayfayı süren Auto Flow 3.4.8, tıklamayı ve yazmayı artık
+// sayfaya sentetik olay atarak değil, DevTools protokolüyle yapıyor — tarayıcının
+// GERÇEK kullanıcı girdisi yolu (isTrusted=true). Burada da aynı yöntem: öğe sayfada
+// BULUNUR ama orada tıklanmaz; koordinatı arka plana döner ve fare/klavye olayı
+// chrome.debugger ile gönderilir. Bağlanılamazsa (izin yok, kullanıcı sarı çubukta
+// "İptal"e bastı) her çağrı false döner ve eski sentetik yol AYNEN çalışır.
+const cdpTabs = new Set();   // bu SW'nin bağlı olduğu sekmeler
+let cdpDisabled = false;     // kullanıcı oturumu kapattıysa bu koşuda bir daha zorlama
+if (chrome.debugger) {
+  chrome.debugger.onDetach.addListener((src, reason) => {
+    if (src && src.tabId != null) cdpTabs.delete(src.tabId);
+    if (reason === 'canceled_by_user') {
+      cdpDisabled = true;
+      logEvent('diag', 'Trusted input turned off (debugging bar cancelled) — falling back to synthetic clicks');
+    }
+  });
+  chrome.tabs.onRemoved.addListener(id => cdpTabs.delete(id));
+}
+
+async function cdpAttach(tabId) {
+  if (!chrome.debugger || cdpDisabled || tabId == null) return false;
+  if (cdpTabs.has(tabId)) return true;
+  try {
+    await chrome.debugger.attach({ tabId }, '1.3');
+  } catch (e) {
+    // SW yeniden doğduysa bellekteki küme boştur ama oturum hâlâ bağlıdır
+    const m = String((e && e.message) || e);
+    if (!/already attached/i.test(m)) { console.warn('[FoX][CDP] bağlanılamadı:', m); return false; }
+  }
+  cdpTabs.add(tabId);
+  return true;
+}
+
+async function cdpDetach(tabId) {
+  if (!chrome.debugger || tabId == null) return;
+  // Kümeye bakmadan HER ZAMAN dene: SW yeniden doğduysa küme boştur ama oturum (ve
+  // "hata ayıklanıyor" çubuğu) hâlâ bağlı olabilir. Bağlı değilse hata yutulur.
+  try { await chrome.debugger.detach({ tabId }); } catch (_) {}
+  cdpTabs.delete(tabId);
+}
+
+async function cdpCmd(tabId, method, params) {
+  if (!(await cdpAttach(tabId))) return false;
+  try {
+    await chrome.debugger.sendCommand({ tabId }, method, params || {});
+    return true;
+  } catch (e) {
+    const m = String((e && e.message) || e);
+    console.warn('[FoX][CDP]', method, 'hata:', m);
+    if (/not attached|detached/i.test(m)) cdpTabs.delete(tabId);
+    return false;
+  }
+}
+
+// Koordinatlar getBoundingClientRect ile aynı uzayda (CSS pikseli, görünür alan);
+// sayfa zoom'u (%33) protokol tarafında hesaba katılır — Auto Flow da düzeltmesiz verir.
+async function cdpClick(tabId, x, y) {
+  const at = { x: Math.round(x), y: Math.round(y), modifiers: 0 };
+  return await cdpCmd(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...at, button: 'none' }) &&
+         await cdpCmd(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 }) &&
+         await cdpCmd(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 });
+}
+
+// Odaktaki öğeye, o anki seçimin YERİNE metni yazar (gerçek beforeinput/input olayları)
+async function cdpInsertText(tabId, text) {
+  return cdpCmd(tabId, 'Input.insertText', { text });
+}
+
+// Butona GÜVENİLİR basış. Zoom %100 iken Auto Flow'un yöntemi: koordinata gerçek fare
+// tıklaması. FoX indirme sırasında sekmeyi %33'e çeker; protokolün koordinatı o zoom'da
+// sayfanınkiyle aynı yorumladığını burada doğrulayamıyoruz ve yanlış ölçeklenen bir
+// tıklama galeride başka bir şeye basabilir. Bu yüzden zoom ≠ 1 iken koordinat hiç
+// kullanılmaz: öğe sayfada odaklanır ve güvenilir Space tuşu gönderilir — gerçek bir
+// butonda bu, tarayıcının kendi (isTrusted) click'ini üretir.
+async function cdpPress(tabId, at, focusMode) {
+  if (!at) return false;
+  let zoom = 1;
+  try { zoom = await chrome.tabs.getZoom(tabId); } catch (_) {}
+  if (Math.abs(zoom - 1) < 0.01 && at.hittable) return cdpClick(tabId, at.x, at.y);
+  const f = await probeComposer(tabId, focusMode);
+  if (!f || !f.focusedTarget) return false;
+  return cdpSpace(tabId);
+}
+
+async function cdpSpace(tabId) {
+  const k = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, modifiers: 0 };
+  return await cdpCmd(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...k, text: ' ', unmodifiedText: ' ' }) &&
+         await cdpCmd(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+}
+
+// Bir öğeye, KONUMUNU protokolün kendisinden alarak tıklar (DOM.getContentQuads).
+// Puppeteer'ın yöntemi: kutu ve fare olayı aynı koordinat uzayındadır, sayfa zoom'u
+// (%33) ne olursa olsun — getBoundingClientRect'e güvenmek gerekmez. count=2 → gerçek
+// çift tık (Flow picker'ında kart çift tıkla seçilir).
+async function cdpClickNode(tabId, selector, count) {
+  if (!(await cdpAttach(tabId))) return false;
+  const t = { tabId };
+  try {
+    const { root } = await chrome.debugger.sendCommand(t, 'DOM.getDocument', { depth: 0 });
+    const { nodeId } = await chrome.debugger.sendCommand(t, 'DOM.querySelector', { nodeId: root.nodeId, selector });
+    if (!nodeId) return false;
+    const { quads } = await chrome.debugger.sendCommand(t, 'DOM.getContentQuads', { nodeId });
+    if (!quads || !quads.length) return false;
+    const q = quads[0];
+    const at = { x: Math.round((q[0] + q[2] + q[4] + q[6]) / 4), y: Math.round((q[1] + q[3] + q[5] + q[7]) / 4), modifiers: 0 };
+    const mouse = p => chrome.debugger.sendCommand(t, 'Input.dispatchMouseEvent', { ...at, ...p });
+    await mouse({ type: 'mouseMoved', button: 'none' });
+    for (let n = 1; n <= (count === 2 ? 2 : 1); n++) {
+      await mouse({ type: 'mousePressed', button: 'left', buttons: 1, clickCount: n });
+      await mouse({ type: 'mouseReleased', button: 'left', buttons: 0, clickCount: n });
+    }
+    return true;
+  } catch (e) {
+    console.warn('[FoX][CDP] düğüm tıklaması:', (e && e.message) || e);
+    return false;
+  }
+}
+
+// ── Dosya seçici devri ───────────────────────────────────────────────────
+// Yeni Flow'da referans yüklemek için sayfada hazır bir <input type=file> olmayabilir:
+// "Yükle"ye GERÇEK tıklama işletim sisteminin dosya penceresini açar. Yükleme süresince
+// protokolden o pencereyi ENGELLEMESİNİ isteriz; Chrome bunun yerine fileChooserOpened
+// olayını yollar ve biz dosyaları doğrudan o input'a koyarız. Kullanıcı hiçbir pencere görmez.
+// Yalnız FoX'un kendi yüklemesi sırasında açıktır — koşu boyunca elle yükleme bozulmaz.
+let chooserFiles = null;   // yükleme sürerken [{name,type,dataUrl}], aksi halde null
+function chooserInject(imgs) {           // input'un kendisinde (this) çalışır — MAIN world
+  const dt = new DataTransfer();
+  for (const im of imgs) {
+    const bin = atob(String(im.dataUrl).split(',')[1] || '');
+    const u8 = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
+    dt.items.add(new File([u8], im.name, { type: im.type || 'image/png' }));
+  }
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files').set;
+  setter.call(this, dt.files);
+  this.dispatchEvent(new Event('input', { bubbles: true }));
+  this.dispatchEvent(new Event('change', { bubbles: true }));
+  window.__afChooserDone = (window.__afChooserDone || 0) + 1;
+  return dt.files.length;
+}
+if (chrome.debugger) {
+  chrome.debugger.onEvent.addListener((src, method, params) => {
+    if (method !== 'Page.fileChooserOpened' || !src || src.tabId == null) return;
+    const files = chooserFiles;
+    if (!files || !files.length || params.backendNodeId == null) return;
+    chooserFiles = null;   // yükleme başına TEK devir: geç/ikinci bir seçici aynı dosyaları yeniden yüklemesin
+    (async () => {
+      const t = { tabId: src.tabId };
+      const { object } = await chrome.debugger.sendCommand(t, 'DOM.resolveNode', { backendNodeId: params.backendNodeId });
+      const r = await chrome.debugger.sendCommand(t, 'Runtime.callFunctionOn', {
+        objectId: object.objectId, functionDeclaration: chooserInject.toString(),
+        arguments: [{ value: files }], returnByValue: true });
+      console.log('[FoX][CDP] dosya seçici yakalandı → ' + (r && r.result && r.result.value) + ' dosya verildi');
+    })().catch(e => console.warn('[FoX][CDP] dosya seçici:', (e && e.message) || e));
+  });
+}
+async function setChooserIntercept(tabId, on) {
+  if (!(await cdpAttach(tabId))) return false;
+  if (on) await cdpCmd(tabId, 'Page.enable', {});
+  return cdpCmd(tabId, 'Page.setInterceptFileChooserDialog', { enabled: !!on });
+}
+
+async function cdpEnter(tabId) {
+  const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 0 };
+  return await cdpCmd(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', ...k }) &&
+         await cdpCmd(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+}
+
 // Bekleme SW'DE yapılır — SAYFA setTimeout'u kullanılMAZ: Chrome gizli (arka plandaki)
 // sekmede sayfa timer'larını KISAR (önce ~1 sn'e, 5 dk sonra DAKİKADA 1 uyanmaya) →
 // kullanıcı başka sekmeye geçince otomasyon fiilen donuyordu. SW timer'ı sekme
@@ -1107,8 +2065,8 @@ async function waitInterruptible(tabId, ms) {
 async function installPageWaitHelper(tabId) {
   try {
     await chrome.scripting.executeScript({
-      target: { tabId }, world: 'MAIN',
-      func: () => {
+      target: { tabId }, world: 'MAIN', args: [!QUIET_PAGE],
+      func: (spoofVisibility) => {
         if (!window.__afWait) {
           try {
             const src = 'onmessage=e=>{setTimeout(()=>postMessage(e.data.id),e.data.ms)}';
@@ -1137,7 +2095,7 @@ async function installPageWaitHelper(tabId) {
         // hasFocus=true; visibilitychange olayının uygulamaya ulaşması capture'da kesilir.
         // blur/focus olaylarına DOKUNULMAZ (Slate editör blur'u bozulmasın). Sayfa yenilenince
         // maske kendiliğinden kalkar. Otomasyon kullanılmadan ASLA kurulmaz.
-        if (!window.__afVisSpoof) {
+        if (spoofVisibility && !window.__afVisSpoof) {   // SESSİZ MODDA kurulmaz
           window.__afVisSpoof = true;
           try { Object.defineProperty(document, 'hidden', { get: () => false, configurable: true }); } catch (_) {}
           try { Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true }); } catch (_) {}
@@ -1168,6 +2126,35 @@ async function uploadRefImagesToFlow(uploadNames) {
     : all;
   if (!imgs.length) return { success: true, skipped: true };
 
+  // GÜVENİLİR TIKLAMA (content.js köprüsü → arka plan → chrome.debugger). Flow artık
+  // "+"ya ve picker kartlarına yapılan sentetik tıklamayı yok sayıyor. Öğe işaretlenir,
+  // arka plan ona gerçek fare olayı yollar. Başarı = öğeye GERÇEK bir pointerdown ulaştı
+  // (başka yere düşen tıklama başarı sayılmaz). Köprü yoksa/yanıt gelmezse false →
+  // çağıran eski sentetik tıklamaya düşer.
+  function tclick(el, count) {
+    return new Promise(res => {
+      if (!el || !el.isConnected || document.documentElement.getAttribute('data-fox-bridge') !== '1') return res(false);
+      const id = 'f' + Math.random().toString(36).slice(2, 12);
+      let hit = false, settled = false;
+      // Öğenin kendisi, içindeki bir katman ya da onu saran ebeveyn = isabet (kartın iç katmanı
+      // tıklamayı alınca ikinci, sentetik bir tık daha atılıp seçim geri alınmasın).
+      const onDown = e => { const t = e.target; if (e.isTrusted && t && (el === t || el.contains(t) || t.contains(el))) hit = true; };
+      const onMsg = ev => { if (ev.source === window && ev.data && ev.data.__foxDone === id) finish(!!ev.data.ok); };
+      function finish(ok) {
+        if (settled) return; settled = true;
+        window.removeEventListener('message', onMsg);
+        document.removeEventListener('pointerdown', onDown, true);
+        el.removeAttribute('data-fox-t');
+        res(ok && hit);
+      }
+      document.addEventListener('pointerdown', onDown, true);
+      el.setAttribute('data-fox-t', id);
+      window.addEventListener('message', onMsg);
+      window.postMessage({ __foxTrusted: id, count: count === 2 ? 2 : 1 }, '*');
+      setTimeout(() => finish(false), 6000);
+    });
+  }
+
   function findPlusBtn() {
     // Picker'ı (medya kütüphanesi dialog'u) AÇAN buton, kompozisyon kutusundaki
     // yuvarlak "+" butonudur ve aria-haspopup="dialog" taşır. Gönder/Oluştur
@@ -1180,6 +2167,38 @@ async function uploadRefImagesToFlow(uploadNames) {
     };
     const all = [...document.querySelectorAll('button, [role="button"]')].filter(vis);
 
+    // 0) YENİ ARAYÜZ (Ekim 2026): kompozitördeki buton "Add ingredients to the prompt",
+    //    aria-haspopup="true". Galerideki HER görselin de kendi "+ Ingredient" butonu var;
+    //    "ilk + butonu" kuralı ilk üretimden sonra onu bulup SON ÜRETİLEN görseli prompt'a
+    //    ekliyor ve Flow'u o görselin düzenleyicisine sokuyordu. Bu yüzden: ETİKETE göre ve
+    //    YALNIZ prompt kutusunun hizasında; tam "Ingredient" etiketli galeri butonları asla.
+    const byLow = (a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top;
+    const edBox = [...document.querySelectorAll('flow-rich-text-editor .ProseMirror, .ProseMirror[contenteditable="true"], [role="textbox"][aria-multiline="true"]')].filter(vis).sort(byLow)[0] ||
+                  [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')].filter(vis).sort(byLow)[0];
+    const er = edBox ? edBox.getBoundingClientRect() : null;
+    // Prompt kutusu bulunamazsa TAHMİN YOK: "+" aranmaz (eskiden "ekranın alt yarısı" kuralı
+    // galeri kartının butonunu da kabul edebiliyordu).
+    const nearEd = b => {
+      if (!er) return false;
+      const r = b.getBoundingClientRect();
+      return Math.abs((r.top + r.height / 2) - (er.top + er.height / 2)) < Math.max(160, er.height * 2.5) &&
+             r.left < er.left + er.width * 0.5 + 40;
+    };
+    // Galeri kartı butonu: etiketi "Ingredient" (EN) YA DA dilden bağımsız olarak büyük bir
+    // görselin (≥100 px) üstünde duruyor. Kompozitördeki ek chip görselleri küçüktür.
+    const onBigImage = b => {
+      let n = b.parentElement;
+      for (let i = 0; i < 4 && n && n !== document.body; i++, n = n.parentElement) {
+        if ([...n.querySelectorAll('img, video')].some(m => { const r = m.getBoundingClientRect(); return r.width >= 100 && r.height >= 100; })) return true;
+      }
+      return false;
+    };
+    const tileIngredient = b => /^ingredient$/i.test((b.getAttribute('aria-label') || '').trim()) || onBigImage(b);
+    const ADD_ING = /add ingredient|ingredients? to (?:the )?prompt|malzeme ekle|add media|medya ekle|add reference|referans ekle/i;
+    const ing = all.filter(b => ADD_ING.test(b.getAttribute('aria-label') || b.title || '') && !tileIngredient(b) && nearEd(b))
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    if (ing.length) return ing[0];
+
     // 1) BİRİNCİL: alt bölgedeki (kompozisyon) aria-haspopup="dialog" butonu.
     //    Birden çoksa en SOLDAKİ = medya "+" (gönder en sağdadır).
     const H = window.innerHeight;
@@ -1189,8 +2208,9 @@ async function uploadRefImagesToFlow(uploadNames) {
       .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
     if (popup.length) return popup[0];
 
-    // 2) YEDEK: metin/etiketle medya-ekle butonu (Oluştur/Gönder hariç).
-    return all.find(b => {
+    // 2) YEDEK: metin/etiketle medya-ekle butonu (Oluştur/Gönder hariç) — yalnız kompozitörde,
+    //    galeri kartlarının "+ Ingredient" butonları hariç.
+    return all.filter(b => nearEd(b) && !tileIngredient(b)).find(b => {
       const t   = b.textContent.trim().toLowerCase();
       const lbl = (b.getAttribute('aria-label') || b.title || '').toLowerCase();
       if (isGen(t) || isGen(lbl)) return false; // Oluştur/Gönder butonunu ele
@@ -1208,17 +2228,87 @@ async function uploadRefImagesToFlow(uploadNames) {
   async function injectFiles(fileImgs) {
     const pb = findPlusBtn();
     if (!pb) { console.log('[FoX] Upload: + btn yok'); return false; }
-    pb.click(); await wait(1200);
+    if (pb.getAttribute('aria-expanded') !== 'true') { if (!(await tclick(pb))) pb.click(); }
+    await wait(1200);
 
-    // Yeni Flow arayüzünde "+" doğrudan picker'ı açıyor ve file input zaten orada.
-    // Eski arayüzde önce "Medya yükle" tıklanması gerekiyordu — varsa tıkla, yoksa
-    // doğrudan file input'a enjekte et.
-    const uploadLink = [...document.querySelectorAll('button, a, [role="button"]')]
-      .find(b => { const t = b.textContent.toLowerCase();
-        return t.includes('medya yükle') || t.includes('upload media'); });
-    if (uploadLink) { uploadLink.click(); await wait(800); }
+    // Referans ZATEN projenin listesindeyse (önceki koşudan) yüklemeye gerek yok: yeni
+    // açılır listede adıyla görünüyor. Eskiden bu durumda da "upload failed" yazılıyordu.
+    // Kart başına TAM ad: başlık (.asset-title), img alt ya da kart metninin BAŞI ad olmalı ve
+    // ardından harf/rakam gelmemeli ("1.png" ≠ "11.png"; "ref.png" ≠ "ref.png.bak").
+    const cardNames = [...document.querySelectorAll('[role="listbox"], [data-radix-popper-content-wrapper], [role="menu"]')]
+      .filter(p => { const r = p.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+      .flatMap(p => [...p.querySelectorAll('[role="option"], button.asset-item, li')])
+      .map(c => [(c.querySelector('.asset-title') || {}).textContent, (c.querySelector('img') || {}).alt, c.textContent]
+        .map(x => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase()));
+    const exact = (cands, n) => cands.some(x => x === n || (x.startsWith(n) && !/[\p{L}\p{N}]/u.test(x.charAt(n.length))));
+    if (cardNames.length && fileImgs.every(im => {
+      const n = (im.name || '').toLowerCase();
+      return n && cardNames.some(c => exact(c, n));
+    })) {
+      console.log('[FoX] Upload: referans(lar) zaten projede → yükleme atlandı');
+      window.__afAlreadyListed = true;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(400);
+      return true;
+    }
 
-    const fi = document.querySelector('input[type="file"]');
+    // Yükleme tespiti için temel: dosyalar düşmeden ÖNCE yüklü görsel sayısı
+    window.__afBaseImgs = [...document.querySelectorAll('img')]
+      .filter(im => /^https?:/.test(im.src || '') && im.complete && im.naturalWidth > 0).length;
+
+    // Hazır bir file input varsa ona doğrudan enjekte edilir (aşağıda). YOKSA "Yükle"ye
+    // GERÇEK tıklama: arka plan işletim sistemi penceresini engelleyip dosyaları açılan
+    // input'a kendisi koyar (dosya seçici devri) ve window.__afChooserDone'u artırır.
+    let fi = document.querySelector('input[type="file"]');
+    if (!fi) {
+      // Yalnız AÇIK picker/menü içinde (yoksa belge), yalnız KISA ve TAMAMI yükleme anlamına
+      // gelen etiket ("Upload", "Upload image", "Görsel yükle"); "Uploads"/"Yüklemeler" sekmesi,
+      // adı "upload" içeren görsel kartı ya da indirme butonu eşleşmez.
+      const UPW = '(?:upload|yükle|yukle|subir|téléverser|importer|hochladen|carica|загрузить|アップロード|업로드|上传|上傳)';
+      const UP = new RegExp('^(?:(?:add|choose|select|ekle|görsel|gorsel|resim|medya|media|image|images|file|files|photo|dosya)\\s+)*' + UPW +
+                            '(?:\\s+(?:image|images|media|file|files|photo|from (?:computer|device)|görsel|medya|dosya))*$', 'i');
+      const ICON = /^(?:upload|file_upload|cloud_upload|upload_file)$/;
+      const pops = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')]
+        .filter(p => { const r = p.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      const scopes = pops.length ? pops : [document];
+      const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+      const ownText = b => norm([...b.childNodes].map(n => n.nodeType === 3 ? n.nodeValue :
+                          (n.nodeType === 1 && !/^(I|SVG|IMG)$/i.test(n.tagName) ? n.textContent : '')).join(' '));
+      const uploadBtn = scopes.flatMap(sc => [...sc.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="option"]')])
+        .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !b.querySelector('img'); })
+        .find(b => {
+          // Flow'un butonu: ikon (mat-icon "upload") + "Upload media" → metin "uploadUpload media".
+          // İkon kelimesi baştan atılmış hâli de denenir; ikon öğesi mat-icon/sembol sınıfı da olabilir.
+          const al = norm(b.getAttribute('aria-label'));
+          const tw = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+          const parts = []; let tn;
+          while ((tn = tw.nextNode())) parts.push(tn.nodeValue);
+          const all = norm(parts.join(' '));
+          if (/download|indir/i.test(al + ' ' + all)) return false;
+          const ICON_LEAD = /^(?:upload|file_upload|cloud_upload|upload_file|drive_folder_upload|add_photo_alternate)\s+/i;
+          const texts = [ownText(b), all].flatMap(x => [x, x.replace(ICON_LEAD, '')]);
+          return (al && UP.test(al)) || texts.some(x => x && x.length <= 40 && UP.test(x)) ||
+                 [...b.querySelectorAll('i, span, mat-icon, [class*="symbol"], [class*="icon"]')]
+                   .some(ic => ICON.test(norm(ic.textContent).toLowerCase()));
+        });
+      if (uploadBtn) {
+        const before = window.__afChooserDone || 0;
+        if (!(await tclick(uploadBtn))) uploadBtn.click();
+        for (let i = 0; i < 12 && (window.__afChooserDone || 0) === before; i++) await wait(250);
+        if ((window.__afChooserDone || 0) > before) {
+          window.__afChooserDoneSeen = window.__afChooserDone;
+          console.log('[FoX] Upload: dosyalar seçici devriyle verildi');
+          await wait(1200);
+          return true;
+        }
+        fi = document.querySelector('input[type="file"]');
+      }
+    }
+    if ((window.__afChooserDone || 0) > 0 && window.__afChooserDoneSeen !== window.__afChooserDone) {
+      window.__afChooserDoneSeen = window.__afChooserDone;   // geç gelen devir: dosyalar ZATEN verildi
+      console.log('[FoX] Upload: dosyalar (geç) seçici devriyle verildi');
+      await wait(1200);
+      return true;
+    }
     if (!fi) {
       console.log('[FoX] Upload: file input yok');
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(500);
@@ -1237,10 +2327,6 @@ async function uploadRefImagesToFlow(uploadNames) {
     if (setter) setter.call(fi, dt.files);
     else fi.files = dt.files;
 
-    // Yükleme tespiti için temel: enjeksiyondan ÖNCE yüklü görsel sayısı
-    window.__afBaseImgs = [...document.querySelectorAll('img')]
-      .filter(im => /^https?:/.test(im.src || '') && im.complete && im.naturalWidth > 0).length;
-
     fi.dispatchEvent(new Event('change', { bubbles: true }));
     console.log('[FoX] Upload: enjekte', fileImgs.length, 'dosya | base img:', window.__afBaseImgs);
     await wait(1200); // picker yerleşsin (Escape YOK — tamamlanma tespiti dışarıda yapılır)
@@ -1249,8 +2335,13 @@ async function uploadRefImagesToFlow(uploadNames) {
 
   // 1) TÜM referansları tek seferde yükle (picker açık kalır).
   //    injectFiles dizi alır → hepsini tek DataTransfer ile enjekte eder.
+  window.__afAlreadyListed = false;
   const ok = await injectFiles(imgs);
   if (!ok) return { success: false, requested: imgs.length, injected: 0 };
+  if (window.__afAlreadyListed) {
+    return { success: true, requested: imgs.length, injected: imgs.length, ready: imgs.length,
+             detected: true, why: 'already-in-project', waited: 0 };
+  }
 
   // 2) Yüklemenin tamamlanmasını OTOMATİK tespit et — HAZIR OLUNCA HEMEN, boşuna beklemeden.
   //    v121 KÖK NEDEN: Flow dosyaları sırayla işliyor ve genelde SON dosya (listede ilk
@@ -1388,7 +2479,7 @@ async function uploadRefImagesToFlow(uploadNames) {
     for (const im of document.querySelectorAll('img')) {
       const src = im.src || '';
       if (!/^https?:/.test(src)) continue;
-      const id = (src.match(/[?&]name=([^&]+)/) || [])[1];
+      const id = (src.match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1];
       if (!id || window.__afRefIds[id]) continue;
       // dosya adı bu img'in YAKININDA mı? (picker'da ad GÖRÜNÜR; 4 ataya kadar metni topla)
       let ctx = (im.getAttribute('alt') || '') + ' ' + (im.getAttribute('title') || '');
@@ -1417,6 +2508,34 @@ async function uploadRefImagesToFlow(uploadNames) {
 // YEDEK: ad bulunamazsa konum (idx 0 → pos 0, idx ≥ 1 → pos 1).
 // MAIN world — self-contained
 async function selectRefsForPrompt(idx) {
+  // GÜVENİLİR TIKLAMA (content.js köprüsü → arka plan → chrome.debugger). Flow artık
+  // "+"ya ve picker kartlarına yapılan sentetik tıklamayı yok sayıyor. Öğe işaretlenir,
+  // arka plan ona gerçek fare olayı yollar. Başarı = öğeye GERÇEK bir pointerdown ulaştı
+  // (başka yere düşen tıklama başarı sayılmaz). Köprü yoksa/yanıt gelmezse false →
+  // çağıran eski sentetik tıklamaya düşer.
+  function tclick(el, count) {
+    return new Promise(res => {
+      if (!el || !el.isConnected || document.documentElement.getAttribute('data-fox-bridge') !== '1') return res(false);
+      const id = 'f' + Math.random().toString(36).slice(2, 12);
+      let hit = false, settled = false;
+      // Öğenin kendisi, içindeki bir katman ya da onu saran ebeveyn = isabet (kartın iç katmanı
+      // tıklamayı alınca ikinci, sentetik bir tık daha atılıp seçim geri alınmasın).
+      const onDown = e => { const t = e.target; if (e.isTrusted && t && (el === t || el.contains(t) || t.contains(el))) hit = true; };
+      const onMsg = ev => { if (ev.source === window && ev.data && ev.data.__foxDone === id) finish(!!ev.data.ok); };
+      function finish(ok) {
+        if (settled) return; settled = true;
+        window.removeEventListener('message', onMsg);
+        document.removeEventListener('pointerdown', onDown, true);
+        el.removeAttribute('data-fox-t');
+        res(ok && hit);
+      }
+      document.addEventListener('pointerdown', onDown, true);
+      el.setAttribute('data-fox-t', id);
+      window.addEventListener('message', onMsg);
+      window.postMessage({ __foxTrusted: id, count: count === 2 ? 2 : 1 }, '*');
+      setTimeout(() => finish(false), 6000);
+    });
+  }
   const wait = ms => (window.__afWait ? window.__afWait(ms) : new Promise(r => setTimeout(r, ms))); // arka plan sekmede kısılmayan bekleme
   const refImgs = window.__afRefImages || [];
   if (!refImgs.length) return { success: true, skipped: true };
@@ -1434,6 +2553,38 @@ async function selectRefsForPrompt(idx) {
     };
     const all = [...document.querySelectorAll('button, [role="button"]')].filter(vis);
 
+    // 0) YENİ ARAYÜZ (Ekim 2026): kompozitördeki buton "Add ingredients to the prompt",
+    //    aria-haspopup="true". Galerideki HER görselin de kendi "+ Ingredient" butonu var;
+    //    "ilk + butonu" kuralı ilk üretimden sonra onu bulup SON ÜRETİLEN görseli prompt'a
+    //    ekliyor ve Flow'u o görselin düzenleyicisine sokuyordu. Bu yüzden: ETİKETE göre ve
+    //    YALNIZ prompt kutusunun hizasında; tam "Ingredient" etiketli galeri butonları asla.
+    const byLow = (a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top;
+    const edBox = [...document.querySelectorAll('flow-rich-text-editor .ProseMirror, .ProseMirror[contenteditable="true"], [role="textbox"][aria-multiline="true"]')].filter(vis).sort(byLow)[0] ||
+                  [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')].filter(vis).sort(byLow)[0];
+    const er = edBox ? edBox.getBoundingClientRect() : null;
+    // Prompt kutusu bulunamazsa TAHMİN YOK: "+" aranmaz (eskiden "ekranın alt yarısı" kuralı
+    // galeri kartının butonunu da kabul edebiliyordu).
+    const nearEd = b => {
+      if (!er) return false;
+      const r = b.getBoundingClientRect();
+      return Math.abs((r.top + r.height / 2) - (er.top + er.height / 2)) < Math.max(160, er.height * 2.5) &&
+             r.left < er.left + er.width * 0.5 + 40;
+    };
+    // Galeri kartı butonu: etiketi "Ingredient" (EN) YA DA dilden bağımsız olarak büyük bir
+    // görselin (≥100 px) üstünde duruyor. Kompozitördeki ek chip görselleri küçüktür.
+    const onBigImage = b => {
+      let n = b.parentElement;
+      for (let i = 0; i < 4 && n && n !== document.body; i++, n = n.parentElement) {
+        if ([...n.querySelectorAll('img, video')].some(m => { const r = m.getBoundingClientRect(); return r.width >= 100 && r.height >= 100; })) return true;
+      }
+      return false;
+    };
+    const tileIngredient = b => /^ingredient$/i.test((b.getAttribute('aria-label') || '').trim()) || onBigImage(b);
+    const ADD_ING = /add ingredient|ingredients? to (?:the )?prompt|malzeme ekle|add media|medya ekle|add reference|referans ekle/i;
+    const ing = all.filter(b => ADD_ING.test(b.getAttribute('aria-label') || b.title || '') && !tileIngredient(b) && nearEd(b))
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    if (ing.length) return ing[0];
+
     // 1) BİRİNCİL: alt bölgedeki (kompozisyon) aria-haspopup="dialog" butonu.
     //    Birden çoksa en SOLDAKİ = medya "+" (gönder en sağdadır).
     const H = window.innerHeight;
@@ -1443,8 +2594,9 @@ async function selectRefsForPrompt(idx) {
       .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
     if (popup.length) return popup[0];
 
-    // 2) YEDEK: metin/etiketle medya-ekle butonu (Oluştur/Gönder hariç).
-    return all.find(b => {
+    // 2) YEDEK: metin/etiketle medya-ekle butonu (Oluştur/Gönder hariç) — yalnız kompozitörde,
+    //    galeri kartlarının "+ Ingredient" butonları hariç.
+    return all.filter(b => nearEd(b) && !tileIngredient(b)).find(b => {
       const t   = b.textContent.trim().toLowerCase();
       const lbl = (b.getAttribute('aria-label') || b.title || '').toLowerCase();
       if (isGen(t) || isGen(lbl)) return false; // Oluştur/Gönder butonunu ele
@@ -1531,7 +2683,7 @@ async function selectRefsForPrompt(idx) {
              /search|ara|поиск|buscar|rechercher|suchen|検索|검색|搜索|搜尋|tìm|بحث|खोज/.test(lbl);
     });
     if (!btn) return null;
-    robustClick(btn);
+    await robustClick(btn);
     for (let i = 0; i < 8; i++) { await wait(200); s = findPickerSearch(pickerRoot); if (s) return s; }
     return null;
   }
@@ -1546,6 +2698,23 @@ async function selectRefsForPrompt(idx) {
     return r.width > 340 && r.height > 220 && window.getComputedStyle(el).display !== 'none';
   }
   function findPickerRoot() {
+    // Kök asla "sayfanın kendisi" olamaz: prompt kutusunu içeren ya da ekranın çoğunu kaplayan
+    // bir kap picker değildir (eskiden böyle bir kökte galeri kartı tıklanıp düzenleyici açılıyordu).
+    const okRoot = el => {
+      if (!el || el.querySelector('[role="textbox"], [contenteditable]:not([contenteditable="false"])')) return false;
+      const r = el.getBoundingClientRect();
+      return r.width * r.height < window.innerWidth * window.innerHeight * 0.7;
+    };
+    // 0) YENİ ARAYÜZ: "+" bir listbox açılır kutusu açıyor (~240 px — isBig'den küçük). Önce
+    //    "+"nın kendisinin açtığı kutu (aria-controls); yoksa korumalı en son açılan listbox.
+    const lbOk = l => { const r = l.getBoundingClientRect();
+      return r.width >= 160 && r.height >= 120 && window.getComputedStyle(l).display !== 'none' && l.querySelector('img') && okRoot(l); };
+    const opener = [...document.querySelectorAll('button[aria-expanded="true"][aria-controls]')]
+      .find(b => /ingredient|add media|malzeme|medya ekle/i.test(b.getAttribute('aria-label') || ''));
+    const owned = opener && document.getElementById(opener.getAttribute('aria-controls'));
+    if (owned) { const l = owned.matches('[role="listbox"]') ? owned : owned.querySelector('[role="listbox"]') || owned; if (lbOk(l)) return l; }
+    const lbs = [...document.querySelectorAll('[role="listbox"], [data-radix-popper-content-wrapper]')].filter(lbOk);
+    if (lbs.length) return lbs[lbs.length - 1];
     // 1) role=dialog / aria-modal (yeni arayüzde de picker bir dialog olabilir)
     const dlgs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')]
       .filter(isBig);
@@ -1562,7 +2731,7 @@ async function selectRefsForPrompt(idx) {
       for (let i = 0; i < 14 && el && el !== document.body; i++) {
         if (isBig(el)) {
           const imgs = [...el.querySelectorAll('img')].filter(im => /^https?:/.test(im.src || ''));
-          if (imgs.length >= 1) return el;
+          if (imgs.length >= 1 && okRoot(el)) return el;
         }
         el = el.parentElement;
       }
@@ -1572,7 +2741,7 @@ async function selectRefsForPrompt(idx) {
     if (addB) {
       let el = addB.parentElement;
       for (let i = 0; i < 12 && el && el !== document.body; i++) {
-        if (isBig(el)) return el;
+        if (isBig(el) && okRoot(el)) return el;
         el = el.parentElement;
       }
     }
@@ -1584,7 +2753,10 @@ async function selectRefsForPrompt(idx) {
   // Sol sekme ikonları SVG (https img değil) → elenir.
   // Sıralama: top→bottom, left→right. cards[0] = en üstteki liste öğesi.
   function collectUploadCards(root) {
-    const scope = root || document;
+    // Picker açık değilse KART YOK — sayfa genelinde aramak galerideki son üretilen görseli
+    // "referans" sanıp tıklamak demekti (tıklanan galeri kartı Flow'u düzenleyiciye sokar).
+    if (!root) return [];
+    const scope = root;
     const seen = new Set();
     const out  = [];
     for (const im of [...scope.querySelectorAll('img')]) {
@@ -1612,8 +2784,9 @@ async function selectRefsForPrompt(idx) {
   // elemana gönderir. Koordinatsız sentetik tık, Flow picker'ının post-upload seçim
   // bileşeninde tutmuyordu (log: kart bulunuyor ama seçilmiyor). İndirme menüsü zaten
   // bu koordinatlı yöntemle çalışıyor.
-  function robustClick(el) {
+  async function robustClick(el) {
     try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    if (await tclick(el)) return;                  // gerçek tıklama tuttu → sentetik gerekmez
     let r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) { try { el.click(); } catch (_) {} return; }
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -1699,7 +2872,7 @@ async function selectRefsForPrompt(idx) {
         return tx === 'cancel' || tx === 'close' || tx === 'remove' || tx === 'delete';
       });
       if (!icon) { console.warn('[FoX] Select: chip kaldır ikonu bulunamadı → temizlik atlandı'); break; }
-      robustClick(icon);
+      await robustClick(icon);
       removed++;
       await wait(450);
       if (attachedRefChips().length >= chips.length) {              // tık tutmadı → tekrar zorlamayı bırak
@@ -1747,7 +2920,9 @@ async function selectRefsForPrompt(idx) {
       if (ctxMenuOpen) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(250); }
       const pbOpen = findPlusBtn();
       if (!pbOpen) { console.log('[FoX] Select: + btn yok'); return null; }
-      pbOpen.click();
+      if (pbOpen.getAttribute('aria-expanded') !== 'true' && !findPickerRoot()) {
+        if (!(await tclick(pbOpen))) pbOpen.click();
+      }
       for (let i = 0; i < 14; i++) { await wait(400); root = findPickerRoot(); if (root) break; }
       if (!root) await wait(400);
     }
@@ -1758,12 +2933,13 @@ async function selectRefsForPrompt(idx) {
   // gerekiyor (ikinci tıkta seçilir VE picker kendiliğinden KAPANIR). Yani çoklu
   // seçim YOK → her referans AYRI oturum: aç → çift tıkla → kapanır → tekrar aç.
   // "İsteme ekle" butonu kullanılmıyor (çift tık zaten ekleyip kapatıyor).
-  function robustDoubleClick(el) {
-    robustClick(el);
-    return wait(200).then(() => { // wait = __afWait → arka plan sekmede kısılmaz
-      robustClick(el); // ikinci tık → asıl seçim
-      try { el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); } catch (_) {}
-    });
+  async function robustDoubleClick(el) {
+    try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    if (await tclick(el, 2)) return;               // gerçek çift tık (clickCount 1 + 2)
+    await robustClick(el);
+    await wait(200); // wait = __afWait → arka plan sekmede kısılmaz
+    await robustClick(el); // ikinci tık → asıl seçim
+    try { el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); } catch (_) {}
   }
 
   // React-kontrollü input'a değer yaz (native setter + input/change event)
@@ -1813,7 +2989,7 @@ async function selectRefsForPrompt(idx) {
         if (!refImgs.some(r => rowMatchesName(card, r.name))) continue;
         const im = card.querySelector('img');
         const src = im ? (im.src || im.currentSrc || '') : '';
-        const id = (src.match(/[?&]name=([^&]+)/) || [])[1];
+        const id = (src.match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1];
         if (id && !window.__afRefIds[id]) { window.__afRefIds[id] = 1; cap++; }
       }
       if (cap) console.log('[FoX] Select: TÜM referans kimlikleri yakalandı +' + cap,
@@ -1934,12 +3110,12 @@ async function selectRefsForPrompt(idx) {
         try { const bg = getComputedStyle(c1).backgroundImage || ''; const u = (bg.match(/url\(["']?([^"')]+)["']?\)/) || [])[1]; if (u) urls.push(u); } catch (_) {}
         window.__afRefIds = window.__afRefIds || {};
         for (const u of urls) {
-          const id = (String(u).match(/[?&]name=([^&]+)/) || [])[1];
+          const id = (String(u).match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1];
           if (id && !window.__afRefIds[id]) { window.__afRefIds[id] = 1; console.log('[FoX] Select: referans kimliği yakalandı', String(id).slice(0, 24)); }
         }
       } catch (_) {}
       console.log('[FoX] Select: kart tıkla →', wantName, '(deneme', attempt + 1, ')');
-      robustClick(c1.querySelector('img') || c1);    // kartı SEÇ (tek tık)
+      await robustClick(c1.querySelector('img') || c1);    // kartı SEÇ (tek tık)
       await wait(900);
 
       // SEÇİMİ ONAYLA: "İsteme ekle" / "Add to prompt" butonu. Flow artık çift tıkta
@@ -1949,12 +3125,12 @@ async function selectRefsForPrompt(idx) {
       const addBtn = findAddBtn();
       if (addBtn) {
         console.log('[FoX] Select: İsteme ekle →', wantName);
-        robustClick(addBtn);
+        await robustClick(addBtn);
         await wait(1800);
       } else {
         const c2 = reFind() || c1;                    // çift-tık yedeği (tazele)
         const t2 = c2.querySelector('img') || c2;
-        robustClick(t2);
+        await robustClick(t2);
         try {
           const rr = t2.getBoundingClientRect();
           t2.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, composed: true,
@@ -2096,6 +3272,34 @@ async function switchVideoSubTab(suffix) {
 // doğru ölçülür; selectRefsForPrompt'ta yaşanan "seçildi ama kapanmadı → başarısız sayıldı"
 // tuzağına düşülmez.
 async function selectFramesForPrompt(idx) {
+  // GÜVENİLİR TIKLAMA (content.js köprüsü → arka plan → chrome.debugger). Flow artık
+  // "+"ya ve picker kartlarına yapılan sentetik tıklamayı yok sayıyor. Öğe işaretlenir,
+  // arka plan ona gerçek fare olayı yollar. Başarı = öğeye GERÇEK bir pointerdown ulaştı
+  // (başka yere düşen tıklama başarı sayılmaz). Köprü yoksa/yanıt gelmezse false →
+  // çağıran eski sentetik tıklamaya düşer.
+  function tclick(el, count) {
+    return new Promise(res => {
+      if (!el || !el.isConnected || document.documentElement.getAttribute('data-fox-bridge') !== '1') return res(false);
+      const id = 'f' + Math.random().toString(36).slice(2, 12);
+      let hit = false, settled = false;
+      // Öğenin kendisi, içindeki bir katman ya da onu saran ebeveyn = isabet (kartın iç katmanı
+      // tıklamayı alınca ikinci, sentetik bir tık daha atılıp seçim geri alınmasın).
+      const onDown = e => { const t = e.target; if (e.isTrusted && t && (el === t || el.contains(t) || t.contains(el))) hit = true; };
+      const onMsg = ev => { if (ev.source === window && ev.data && ev.data.__foxDone === id) finish(!!ev.data.ok); };
+      function finish(ok) {
+        if (settled) return; settled = true;
+        window.removeEventListener('message', onMsg);
+        document.removeEventListener('pointerdown', onDown, true);
+        el.removeAttribute('data-fox-t');
+        res(ok && hit);
+      }
+      document.addEventListener('pointerdown', onDown, true);
+      el.setAttribute('data-fox-t', id);
+      window.addEventListener('message', onMsg);
+      window.postMessage({ __foxTrusted: id, count: count === 2 ? 2 : 1 }, '*');
+      setTimeout(() => finish(false), 6000);
+    });
+  }
   const wait = ms => (window.__afWait ? window.__afWait(ms) : new Promise(r => setTimeout(r, ms)));
   const pr    = window.__afPromptRefs || [];
   const names = (pr[idx] || []).filter(Boolean);
@@ -2112,8 +3316,9 @@ async function selectFramesForPrompt(idx) {
   };
 
   // Koordinatlı gerçek tıklama (selectRefsForPrompt'taki kanıtlı yöntemin aynısı)
-  function robustClick(el) {
+  async function robustClick(el) {
     try { el.scrollIntoView({ block: 'center' }); } catch (_) {}
+    if (await tclick(el)) return;                  // gerçek tıklama tuttu → sentetik gerekmez
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) { try { el.click(); } catch (_) {} return; }
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -2209,7 +3414,7 @@ async function selectFramesForPrompt(idx) {
         return tx === 'cancel' || tx === 'close' || tx === 'remove' || tx === 'delete';
       });
       if (!icon) { console.warn('[FoX][kare] kaldır ikonu bulunamadı → temizlik durduruldu'); return false; }
-      robustClick(icon);
+      await robustClick(icon);
       await wait(450);
     }
     return !frameSlots().some(s => s.filled);
@@ -2262,7 +3467,7 @@ async function selectFramesForPrompt(idx) {
       return tx.includes('search') || SEARCH_RE.test(lbl);
     });
     if (!btn) return null;
-    robustClick(btn);
+    await robustClick(btn);
     for (let i = 0; i < 8; i++) { await wait(200); s = findPickerSearch(scope); if (s) return s; }
     return null;
   }
@@ -2339,7 +3544,7 @@ async function selectFramesForPrompt(idx) {
       const urls = [];
       if (card.querySelectorAll) card.querySelectorAll('img').forEach(x => urls.push(x.src || '', x.currentSrc || ''));
       for (const u of urls) {
-        const id = (String(u).match(/[?&]name=([^&]+)/) || [])[1];
+        const id = (String(u).match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1];
         if (id && !window.__afRefIds[id]) window.__afRefIds[id] = 1;
       }
     } catch (_) {}
@@ -2354,7 +3559,7 @@ async function selectFramesForPrompt(idx) {
       const slot = slots[slotIdx];
       if (!slot) { console.warn('[FoX][kare]', label, 'yuvası bulunamadı (deneme', attempt + 1, ')'); await wait(700); continue; }
 
-      robustClick(slot.el);                                        // yuva → picker açılır
+      await robustClick(slot.el);                                        // yuva → picker açılır
       let root = null;
       for (let i = 0; i < 14 && !root; i++) { await wait(400); root = findPickerRoot(); }
       if (!root) { console.warn('[FoX][kare] picker açılmadı:', label); await wait(600); continue; }
@@ -2384,16 +3589,16 @@ async function selectFramesForPrompt(idx) {
         card = collectUploadCards(findPickerRoot() || root).find(c => rowMatchesName(c, wantName)) || card;
       }
       captureRefId(card);
-      robustClick(card.querySelector('img') || card);
+      await robustClick(card.querySelector('img') || card);
       await wait(900);
 
       // Onay butonu varsa bas; yoksa çift tık yedeği (picker sürümüne göre ikisinden biri)
       const addBtn = findAddBtn();
-      if (addBtn) { robustClick(addBtn); await wait(1400); }
+      if (addBtn) { await robustClick(addBtn); await wait(1400); }
       else {
         const c2 = collectUploadCards(findPickerRoot() || root).find(c => rowMatchesName(c, wantName)) || card;
         const t2 = c2.querySelector('img') || c2;
-        robustClick(t2);
+        await robustClick(t2);
         try {
           const rr = t2.getBoundingClientRect();
           t2.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, composed: true, view: window,
@@ -2497,8 +3702,46 @@ async function scrollGalleryToOldest(tabId) {
   } catch (e) { console.warn('[FoX][DL] galeri en-eskiye kaydırma hatası:', e.message); }
 }
 
+// ── "Sonradan indir" KALDIĞI YERDEN ─────────────────────────────────────────
+// Toplu indirme durdurulup yeniden başlatıldığında (ya da bir koşunun dosyaları eksik kaldığında)
+// her şeyi baştan, yeni bir klasöre indirmek, Flow'dan bütün 2K/4K büyütmeleri YENİDEN istemek
+// demekti. Artık son indirme klasörü AYNI proje ve AYNI kalite için yeniden kullanılır; klasörde
+// zaten duran dosyalar atlanır, yalnız eksikler istenir. Kalite farklıysa (ör. koşuda 1K, sonra
+// 2K) yeni klasör açılır: aynı adlı 1K dosyalar 2K'nın yerini tutmaz.
+//   state.dlFolderInfo: { folder, project, img, vid } — son indirme klasörünün kimliği
+let bulkResumeFolder = null;   // handleDownloadAll kararı: yeniden kullanılacak klasör (yoksa null)
+let bulkProject = '';          // toplu indirmenin yapıldığı proje (projectKey)
+
+// Numara slotu → dosya adı (uzantısız). İndirme yolundaki adlandırmanın TEK kaynağı.
+function dlFileNum(slot, dlCount) {
+  const promptNo = Math.floor(slot / dlCount) + 1, sub = slot % dlCount;
+  const label = (state.promptLabels && state.promptLabels[promptNo - 1]) || '';
+  return label ? label + (sub === 0 ? '' : String.fromCharCode(96 + sub)) : `${promptNo}.${sub + 1}`;
+}
+
+// Dosyası klasörde zaten olan tile: indirilmiş say ve galeride görünür yap (sanallaşan galeride
+// tarama bir sonraki tile'a ancak böyle ilerler). Flow'a hiçbir istek gitmez.
+async function dlSkipSaved(key, slot, num, tileUrl) {
+  state.dlDoneKeys[key] = true;
+  if (!state.dlSavedSlots) state.dlSavedSlots = {};
+  state.dlSavedSlots[slot] = num;
+  state.dlDone = Object.keys(state.dlSavedSlots).length;
+  if (!tileUrl) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: state.tabId }, world: 'MAIN',
+      func: (url) => {
+        const m = [...document.querySelectorAll('img,video')].find(e => (e.currentSrc || e.src || '') === url);
+        if (m) m.scrollIntoView({ block: 'center' });
+      },
+      args: [tileUrl]
+    });
+  } catch (_) {}
+}
+
 async function downloadPipeline(manual = false) {
   if (dlLoopActive) { console.log('[FoX][DL] pipeline zaten çalışıyor'); return; }
+  let resumeNames = null;   // kaldığı yerden devam: klasörde zaten olan dosya adları (uzantısız)
   // Armed for the whole run, exactly as the original build behaved while
   // downloading. Per-file arming was tried and is better for coexisting with
   // other download extensions, but it leaves gaps where our own naming depends
@@ -2521,10 +3764,18 @@ async function downloadPipeline(manual = false) {
       if (!loopActive) { uiLock = false; uiPriorityPending = 0; }
       dlCancel = false;
       state.bulkDownloading = true; // sidepanel butonu "Durdur"a döner
-      state.dlDoneKeys = {}; state.dlFailedKeys = {}; state.dlRefKeys = {}; state.dlBaseline = null; state.dlDone = 0; state.dlFolder = makeDownloadFolder();
-      state.dlSavedSlots = {}; state.dlSurplusKeys = {}; // v124: taze klasör → indirilen-dosya kaydı da sıfırlanır
+      state.dlDoneKeys = {}; state.dlFailedKeys = {}; state.dlRefKeys = {}; state.dlBaseline = null; state.dlDone = 0;
+      state.dlSavedSlots = {}; state.dlSurplusKeys = {}; // v124: indirilen-dosya kaydı sıfırlanır (klasördekiler aşağıda yeniden okunur)
+      // Aynı proje + aynı kalite → son klasör; değilse yeni klasör (bkz. handleDownloadAll).
+      state.dlFolder = bulkResumeFolder || makeDownloadFolder();
+      state.dlFolderInfo = { folder: state.dlFolder, project: bulkProject, img: state.dlQualityImg, vid: state.dlQualityVid };
+      if (bulkResumeFolder) resumeNames = await savedFileNames();
+      bulkResumeFolder = null;
       await persist(); broadcast();
-      logEvent('start', 'Bulk download started — ' + state.dlFolder + ' | ' + AF_BUILD);
+      logEvent('start', (resumeNames
+        ? 'Download later continues in ' + state.dlFolder + ' — ' + resumeNames.size + ' files already there, only the missing ones are fetched'
+        : 'Bulk download started — ' + state.dlFolder) + ' | ' + AF_BUILD);
+      syncKeepAwake();   // uzun toplu indirmede ekran kapanmasın (sayfa görünür kalmalı)
     } catch (e) {
       console.error('[FoX][DL] manuel başlatma hatası → dlLoopActive sıfırlanıyor:', e);
       dlLoopActive = false; state.bulkDownloading = false; disarmFilenameListener();
@@ -2577,7 +3828,7 @@ async function downloadPipeline(manual = false) {
   } catch (e) { console.warn('[FoX][DL] debug err:', e.message); }
   // v113: ağ telemetri sarmalayıcısı (idempotent; salt teşhis, sayfa davranışını değiştirmez)
   try {
-    await chrome.scripting.executeScript({ target: { tabId: state.tabId }, world: 'MAIN', func: flowNetTap });
+    if (!QUIET_PAGE) await chrome.scripting.executeScript({ target: { tabId: state.tabId }, world: 'MAIN', func: flowNetTap });
   } catch (_) {}
   try {
     let genWait = 0;   // aynı 'üretiliyor' tile'da kaç tur beklendi (takılma guard)
@@ -2703,7 +3954,7 @@ async function downloadPipeline(manual = false) {
       // DEĞİŞEBİLİR → tam URL'i anahtar yaparsak aynı tile "yeni" sanılıp İKİ KEZ sayılır,
       // küme boyutu +2 olur ve bir slot ATLANIR (10→10c, 7d→8b). Sadece name=XXX'i kullan →
       // her tile TEK kararlı kimlik → sayım asla şişmez. (name= yoksa tam URL — yine benzersiz.)
-      const stableId = (u) => { const m = (u || '').match(/[?&]name=([^&]+)/); return m ? m[1] : (u || ''); };
+      const stableId = (u) => { if (/^F\|/.test(u || '')) return u; const m = (u || '').match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/); return m ? m[1] : (u || ''); };
       const tileKey = (t) => t.key ? ('k:' + stableId(t.key)) : ('p:' + t.top + ',' + t.left);
       // genIdx (numara slotu) = ŞİMDİYE KADAR SONUÇLANMIŞ tile sayısı (inen + kalıcı
       // başarısız). KRİTİK: bunu CANLI TARAMADAN saymıyoruz! Galeride çok tile olunca Flow
@@ -2763,7 +4014,7 @@ async function downloadPipeline(manual = false) {
       const refLike = (t) => {
         if (t.state === 'reference') return true;
         if (state.dlRefKeys && state.dlRefKeys[tileKey(t)]) return true;
-        const rid = ((t.key || '').match(/[?&]name=([^&]+)/) || [])[1];
+        const rid = ((t.key || '').match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1];
         return !!(rid && state.refIdMap && state.refIdMap[rid]);
       };
       // VİDEO MODU (v107): numara KONUMDAN gelir (aşağıda) → sırasız indirme numarayı bozmaz.
@@ -2784,6 +4035,26 @@ async function downloadPipeline(manual = false) {
         // Numara konumdan geldiği için atlanan tile sonradan tamamlanınca KENDİ numarasıyla iner.
         if (modeVideoNum && t.state !== 'complete') continue;
         idx = j; break;                               // işlenecek EN ESKİ (video modunda: en eski TAMAM) tile
+      }
+      // GÖNDERİM KAPISI İÇİN (bkz. leadGate): BU KOŞUNUN henüz sonuçlanmamış çıktı sayısı. Seçimle
+      // AYNI kimlik ve sonuç kümeleriyle sayılır → kapının gördüğü ile hattın yaptığı ayrışamaz.
+      if (!manual) {
+        const unsettled = [];
+        for (const t of tiles) {
+          if (refLike(t)) continue;
+          const k = tileKey(t);
+          if (state.dlDoneKeys[k] || state.dlFailedKeys[k] || (state.dlRefKeys && state.dlRefKeys[k]) ||
+              (state.dlSurplusKeys && state.dlSurplusKeys[k])) continue;
+          unsettled.push({ t, k });
+        }
+        // Koşu başlarken projede zaten duranlar (ilk taramada BİR kez alınır). O ana dek gönderim
+        // olduysa eskiyle yeni ayırt edilemez → taban boş kalır, hepsi sayılır (temkinli taraf).
+        if (dlBaseKeys === null && tiles.length)
+          dlBaseKeys = new Set(sentOutputs === runSentBase ? unsettled.map(x => x.k) : []);
+        // Video modunda hat tamamlanmamış tile'ı hiç sonuçlandırmaz (yukarıdaki seçim onu atlar) → sayılmaz.
+        const open = unsettled.filter(x => !(dlBaseKeys && dlBaseKeys.has(x.k)) &&
+                                           !(modeVideoNum && x.t.state !== 'complete')).length;
+        dlBacklog = { open, sent: sentOutputs, at: Date.now() };
       }
 
       // KONUM-BAZLI numara (1K görsel direct + VİDEO modu — aşağıda seçilir): idx'ten ÖNCEKİ
@@ -2905,6 +4176,10 @@ async function downloadPipeline(manual = false) {
       //    tamamlanır) → BEKLE, asla atlama (sıra korunur; takılma guard'lı). v1.1.1 davranışı:
       //    yüklenen/işlenen tile beklenir, yalnız GERÇEK hatalı (genuine) hızlı geçilir.
       if (tile.state === 'generating' || (tile.state === 'failed' && tile.failKind === 'throttle')) {
+        if (tile.state === 'failed' && dlBaseKeys && dlBaseKeys.has(key)) {   // koşudan ÖNCE de oradaydı: sonradan tamamlanmayacak
+          state.dlFailedKeys[key] = true; genWait = 0; await persist();
+          continue;
+        }
         skipSeen = 0;
         const waitLbl = tile.state === 'generating' ? 'üretiliyor' : 'geçici uyarı (throttle)';
         if (++genWait % 10 === 0) console.log('[FoX][DL] tile', idx, waitLbl, 'bekleniyor (' + genWait + ')');
@@ -2960,6 +4235,10 @@ async function downloadPipeline(manual = false) {
         const reason = tile.state === 'failed' ? 'BAŞARISIZ (politika/içerik — kalıcı)' : tile.state;
         console.log('[FoX][DL] tile', idx, 'kalıcı', reason, '→ atlanıyor (slot', genIdx, 'tüketildi)');
         state.dlFailedKeys[key] = true; trigFail = 0; skipSeen = 0; await persist();
+        // Toplu indirmede numara "son verilen + 1" ile ilerliyorsa, üretilemeyen çıktı da KENDİ
+        // numarasını tüketir: yoksa sonraki görsel onun adını alıyordu (reddedilen 1.3 → 1.4'ün
+        // görseli "1.3" diye iniyordu). (Sayaç henüz başlamadıysa genIdx bunu zaten sayar.)
+        if (manual && lastNumIdx >= 0) lastNumIdx++;
         // v124: bu çıktı ÜRETİLEMEDİ → dosyası da inmeyecek. Koşu sonundaki doğrulama
         // eksiği görüp promptu yeniden gönderecek; kullanıcı Logs'ta neden olduğunu görsün.
         if (!manual && tile.state === 'failed')
@@ -3092,11 +4371,37 @@ async function downloadPipeline(manual = false) {
       const isVideo = modeVideo || !!tile.isVideo;
       const token   = isVideo ? vidToken(state.dlQualityVid) : imgToken(state.dlQualityImg);
 
+      // KALDIĞI YERDEN: numarası önceden bağlı (dlNumMap) bir görselin dosyası klasörde zaten
+      // varsa tempo kapısına ve UI kilidine HİÇ gitmeden atla (dinlenme sürerken bile beklemez).
+      // Numarası bilinmeyenler aşağıda, numara hesaplandıktan sonra aynı şekilde kontrol edilir.
+      if (resumeNames && !state.dlSequential) {
+        const sidR = stableId(tile.key || '');
+        if (sidR && Object.prototype.hasOwnProperty.call(state.dlNumMap || {}, sidR)) {
+          const slotR = state.dlNumMap[sidR];
+          const numR  = dlFileNum(slotR, Math.max(1, (state.genSettings && state.genSettings.count) || 1));
+          if (resumeNames.has(numR)) {
+            await dlSkipSaved(key, slotR, numR, tile.key);
+            lastNumIdx = slotR;
+            continue;
+          }
+        }
+      }
+
       // MANUEL "Sonradan indir" → ÖNCELİKLİ (kullanıcı bastı, üretim zaten bitti; öncelik
       // beklemesine takılmasın). OTO indirme → öncelik-dışı (üretime yol verir).
+      // İNSAN TEMPOSU: 2K/4K indirme Flow'a bir SUNUCU BÜYÜTMESİ yaptırır (korumalı istek) →
+      // kilidi almadan ÖNCE dinlenmeyi, tavanı ve asgari aralığı bekle (bu sırada üretim durmaz).
+      // Beklendiyse hedef eskimiş olabilir → döngü başına dön, galeri yeniden taransın.
+      const upscaleReq = !isVideo && token !== '1k';
+      if (upscaleReq) {
+        const g = await paceDlGate(() => !dlCancel && dlRunToken === myToken && (manual || state.status !== 'idle'), manual);
+        if (g !== 'go') continue;
+      }
       const got = await acquireUi(8000, manual);
       if (!got) { await sleep(1000); continue; }
       if (dlCancel) { releaseUi(manual); console.log('[FoX][DL] iptal (tetik öncesi)'); break; }
+      // Kilidi beklerken araya bir gönderim girdiyse iki korumalı istek yapışmasın: bırak, yeniden bekle.
+      if (upscaleReq && paceSpaceLeft() > 0) { releaseUi(manual); continue; }
 
       const folder = state.dlFolder || makeDownloadFolder();
       // PROMPT-BAZLI numara: dosya no = kaçıncı PROMPT, harf = o promptun kaçıncı çıktısı.
@@ -3183,10 +4488,16 @@ async function downloadPipeline(manual = false) {
       // that label IS the file name; extra outputs of the same prompt get a
       // letter: 1.1, 1.1a, 1.1b. With no label we fall back to position-based
       // numbering: <prompt no>.<output no> -> 1.1, 1.2, 2.1, 2.2 ...
-      const label     = (state.promptLabels && state.promptLabels[promptNo - 1]) || '';
-      const num       = label
-        ? label + (sub === 0 ? '' : String.fromCharCode(96 + sub))
-        : `${promptNo}.${sub + 1}`;
+      const num       = dlFileNum(useIdx, dlCount);
+
+      // KALDIĞI YERDEN (numarası yeni hesaplanan görsel): dosyası klasörde zaten varsa atla.
+      if (resumeNames && resumeNames.has(num)) {
+        releaseUi(manual);
+        if (sidNum) state.dlNumMap[sidNum] = useIdx;
+        lastNumIdx = useIdx;
+        await dlSkipSaved(key, useIdx, num, tile.key);
+        continue;
+      }
 
       let resolveDone;
       const donePromise = new Promise(r => (resolveDone = r));
@@ -3260,7 +4571,10 @@ async function downloadPipeline(manual = false) {
           trigRaceDone = true;
           if (res === 'CANCEL') { releaseUi(manual); pendingDownloadBase = null; console.log('[FoX][DL] tetik sırasında iptal'); break; }
           trig = res?.[0]?.result || { success: false };
+          // Büyütme isteği kilit BIRAKILMADAN kaydedilir → gönderim tarafı onu görmeden araya giremez.
+          if (trig.success && upscaleReq) await paceNote(1, 'upscale');
         } catch (e) { console.warn('[FoX][DL] trigger err:', e.message); }
+        finally { trigRaceDone = true; }   // sayfa çağrısı reddedilirse iptal yoklayıcısı sonsuza dek dönmesin
       }
 
       releaseUi(manual); // kısa etkileşim bitti → üretim devam edebilir
@@ -3288,6 +4602,7 @@ async function downloadPipeline(manual = false) {
           if (++goneSeen > 10) { // çok uzun süre bulunamıyorsa (gerçekten gitti) atla
             console.warn('[FoX][DL] tile', idx, 'hedef sürekli bulunamadı → atlanıyor');
             state.dlFailedKeys[key] = true; goneSeen = 0; await persist();
+            await dlSaveResult(false, manual);
           }
           await sleep(700);
           continue;
@@ -3301,6 +4616,7 @@ async function downloadPipeline(manual = false) {
           if (++trigFail >= 6) {
             console.warn('[FoX][DL] tile', idx, 'menu-no-indir 6 denemede çözülmedi → atlanıyor');
             state.dlFailedKeys[key] = true; trigFail = 0; await persist();
+            await dlSaveResult(false, manual);
           } else {
             console.log('[FoX][DL] tile', idx, 'menu-no-indir → menü açılmadı, yeniden denenecek (' + trigFail + ')');
           }
@@ -3324,7 +4640,7 @@ async function downloadPipeline(manual = false) {
             // Kimliği KALICI referans haritasına da yaz + sayfaya bildir (v107): collector
             // sonraki taramada 'reference' işaretler → konum-bazlı video numarası ve
             // görünür-tile sayımı da bu tile'ı dışlar (numara kayması olmaz).
-            const rid = ((tile.key || '').match(/[?&]name=([^&]+)/) || [])[1];
+            const rid = ((tile.key || '').match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1];
             if (rid) {
               (state.refIdMap || (state.refIdMap = {}))[rid] = 1;
               try {
@@ -3343,6 +4659,7 @@ async function downloadPipeline(manual = false) {
         if (++trigFail >= 4) {
           console.warn('[FoX][DL] tile', idx, '4 denemede indirilemedi → atlanıyor');
           state.dlFailedKeys[key] = true; trigFail = 0; await persist();
+          await dlSaveResult(false, manual);
         }
         await sleep(2500);
         continue; // aynı tile yeniden denenir (kimliğe göre, sıra korunur)
@@ -3406,6 +4723,7 @@ async function downloadPipeline(manual = false) {
           if (++trigFail >= 4) {
             state.dlFailedKeys[key] = true; trigFail = 0;
             logEvent('failed', '#' + num + ' indirme hiç başlamadı → atlandı' + (menuTxt ? ' [menü: ' + menuTxt + ']' : ''));
+            await dlSaveResult(false, manual);
           } else {
             logEvent('error', '#' + num + ' tık sonrası indirme başlamadı → yeniden denenecek (' + trigFail + '/4)' + (menuTxt ? ' [menü: ' + menuTxt + ']' : ''));
           }
@@ -3432,6 +4750,7 @@ async function downloadPipeline(manual = false) {
       // boşuna bekleyip TAKILI görünüyordu. Bu kalitelerde toast'ı poll et; çıkarsa beklemeyi
       // hemen kes → sonrakine geç. Tile zaten dlDoneKeys'te (slot tüketildi) → numara KAYMAZ.
       let raceDone = false; // cancel-poll zombi kalmasın diye race çözülünce durdur
+      const notices = new Set(); // beklerken Flow'un gösterdiği kısa bildirim metinleri (dosya gelmezse Logs'a yazılır)
       const racers = [
         donePromise.then(v => { raceDone = true; return v; }),
         sleep(maxWaitMs).then(() => { raceDone = true; return 'timeout'; }),
@@ -3441,6 +4760,7 @@ async function downloadPipeline(manual = false) {
       if (upscaleQuality) {
         racers.push((async () => {
           await sleep(1500); // ilk kısa gecikme: önceki tile'ın toast'ı kalmışsa yeni tetiğe karışmasın
+          let polls = 0;
           while (!raceDone) {
             let errSeen = false;
             try {
@@ -3450,6 +4770,16 @@ async function downloadPipeline(manual = false) {
               errSeen = !!(r?.[0]?.result);
             } catch (_) {}
             if (errSeen) { raceDone = true; return 'upscale-fail'; }
+            // Flow büyütmeyi NASIL reddediyor? Bilinmiyor; dosya gelmezse o sırada görünen bildirimler
+            // Logs'a düşer → bir dahaki sefere tahmin etmeden okunur. (~10 sn'de bir, salt-okuma.)
+            if (++polls % 5 === 0 && notices.size < 6) {
+              try {
+                const nr = await chrome.scripting.executeScript({
+                  target: { tabId: state.tabId }, world: 'MAIN', func: flowNoticeTexts
+                });
+                for (const t of (nr?.[0]?.result || [])) notices.add(t);
+              } catch (_) {}
+            }
             await sleep(2000);
           }
           return 'timeout';
@@ -3459,6 +4789,26 @@ async function downloadPipeline(manual = false) {
       raceDone = true;
       pendingDownloadBase = null;
       if (outcome === 'cancel') { console.log('[FoX][DL] beklerken iptal edildi'); break; }
+      // 2K/4K dosyası geldi mi? Gelmeyenler birikirse bu, Flow'un uyarısı sayılır (bkz. paceUpscaleResult).
+      if (upscaleReq && outcome !== 'complete') {
+        await paceUpscaleResult(false);
+        if (notices.size) logEvent('diag', 'NOTICE while waiting for ' + token + ': ' + [...notices].join(' | ').slice(0, 300));
+        // AYNI görsel bir kez daha istenir — yeni prompt gönderilmeden (gönderim kapısı bu görsel
+        // sonuçlanana dek bekler). Flow'un geçici aksaklığı böylece koşu sonu beklenmeden düzelir;
+        // Flow reddediyorsa ikinci kayıp işareti doğurur ve FoX dinlenir. Numara dlNumMap'ten gelir
+        // → dosya adı değişmez (koşu sonu onarımının kullandığı "işareti geri al" yolunun aynısı).
+        upscaleTries[key] = (upscaleTries[key] || 0) + 1;
+        if (upscaleTries[key] < UPSCALE_TRIES) {
+          delete state.dlDoneKeys[key];
+          lastNumIdx = useIdx - 1;   // düz sıralı toplu indirmede (dlNumMap kullanılmaz) aynı numara yeniden verilsin
+          logEvent('download', '#' + num + ' — the ' + token + ' file did not arrive, asking for it once more');
+          await persist();
+          await sleep(2500);
+          continue;
+        }
+      } else if (upscaleReq) {
+        await paceUpscaleResult(true);
+      }
       if (outcome === 'upscale-fail') {
         // Tile zaten dlDoneKeys'te işaretli (slot tüketildi) → numara kaymadan sonrakine geç.
         console.warn('[FoX][DL] tile', idx, 'çözünürlük artırılamadı (Flow) → atlanıp sonrakine geçiliyor (slot', genIdx, 'tüketildi)');
@@ -3484,7 +4834,11 @@ async function downloadPipeline(manual = false) {
         if (!Array.isArray(state.dlTimes)) state.dlTimes = [];
         state.dlTimes.push(Date.now());
         if (state.dlTimes.length > 40) state.dlTimes.splice(0, state.dlTimes.length - 40);
+        // Panel çubuğu beklemeler sırasında da ilerlesin: tam durum yayını yalnız gönderimlerde
+        // yapılıyor; yavaş tempoda kart dakikalarca "donmuş" görünürdü. Küçük bir mesaj yeter.
+        try { chrome.runtime.sendMessage({ type: 'progress', dlDone: state.dlDone, dlTimes: state.dlTimes }).catch(() => {}); } catch (_) {}
         logEvent('saved', '#' + num + ' saved');
+        await dlSaveResult(true, manual);
         if (sub === dlCount - 1) logEvent('complete', 'Prompt #' + promptNo + ' complete (' + dlCount + '/' + dlCount + ')');
       } else {
         console.warn('[FoX][DL] tile', idx, 'zaman aşımı → sonraki tile');
@@ -3492,6 +4846,7 @@ async function downloadPipeline(manual = false) {
         // olmadığını görüp AYNI numarayla yeniden indirecek.
         if (!manual) logEvent('error', '#' + num + ' did not finish downloading (' + outcome +
           ') → it will be downloaded again before the run finishes');
+        if (!upscaleReq) await dlSaveResult(false, manual);   // (2K/4K'nın gelmemesi ayrı sayılır: paceUpscaleResult)
       }
       // tile zaten dlDoneKeys ile işaretli (yukarıda) → imleç ilerletmeye gerek yok
       await persist();
@@ -3518,12 +4873,14 @@ async function downloadPipeline(manual = false) {
                                   // yanlışlıkla FoX klasörüne/numarasına yeniden adlandırılır.
       if (!manual) state.autoDlActive = false; // oto pipeline bitti → "Oto indirmeyi durdur" butonu kalkar
       state.bulkDownloading = false;
+      state.dlWait = null;
       dlCancel = false;
       try { await restoreZoomIfForced(); } catch (_) {} // %33 zoom'u geri al (auto; bayrak guard'lı)
       // Üretim de bittiyse sekme yeniden atılabilir (üretim sürüyorsa koruma kalsın)
       if (state.status !== 'running') { try { await setTabAutoDiscard(state.tabId, true); } catch (_) {} }
       try { persist(); broadcast(); } catch (_) {}
     }
+    syncKeepAwake();   // token korumasının DIŞINDA: zorla iptal edilip yerine yenisi başlamış eski döngü de buradan geçer
   }
 }
 
@@ -3532,7 +4889,7 @@ async function downloadPipeline(manual = false) {
 function flowDebugDump() {
   const inRange = el => {
     const r = el.getBoundingClientRect();
-    return r.width >= 150 && r.height >= 90 && r.width <= 900 && r.height <= 900;
+    return !(Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900);
   };
   const imgs = [...document.querySelectorAll('img')].filter(inRange);
   const schemes = {};
@@ -3562,13 +4919,13 @@ function flowDebugDump() {
 // "Referans yine iniyor" sorununu kesinleştirir: kimlik yakalandı mı, feed tile farklı kimlik mi
 // taşıyor? MAIN world, salt-okuma. SW konsoluna döner.
 function flowRefDiag() {
-  const idOf = u => (u && (u.match(/[?&]name=([^&]+)/) || [])[1]) || '';
+  const idOf = u => (u && (u.match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1]) || '';
   const refIds = Object.keys(window.__afRefIds || {});
   const refNames = (window.__afRefImages || []).map(r => (r && r.name) || '');
   const tiles = [];
   document.querySelectorAll('img, video').forEach(m => {
     const r = m.getBoundingClientRect();
-    if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) return;
+    if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) return;
     if (m.closest('[role="dialog"], [aria-modal="true"]')) return;
     const tag = m.tagName.toLowerCase();
     const src = tag === 'img' ? (m.src || '') : (m.currentSrc || m.src || '');
@@ -3626,6 +4983,7 @@ let netTeleSeen = new Set();
 async function harvestNetToState(tabId) {
   let entries = [];
   try {
+    if (QUIET_PAGE) return;   // sessiz mod: sarmalayıcı yok → toplanacak bir şey de yok
     await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: flowNetTap });
     const nh = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: flowNetHarvest });
     entries = nh?.[0]?.result || [];
@@ -3694,7 +5052,7 @@ function flowNetHarvest() {
 }
 
 function flowFailDiag2() {
-  const FAIL_RE = /başarısız|olağan dışı|olagan disi|unusual activity|failed|fehlgeschlagen|ungewöhnlich|échou|inhabituelle|non riuscit|insolit|no se pudo|inusual|falhou|incomum|не удалось|необычн|失敗|失败|실패|विफल|असामान्य|oluşturulam|olusturulam|üretilemedi|uretilemedi|couldn.t (?:be )?(?:creat|generat)|could not (?:be )?(?:creat|generat)|unable to (?:creat|generat)|konnte nicht erstellt|impossible de (?:créer|génér)|no se pudo (?:crear|generar)/;
+  const FAIL_RE = /başarısız|olağan dışı|olagan disi|unusual activity|generations too quickly|failed|fehlgeschlagen|ungewöhnlich|échou|inhabituelle|non riuscit|insolit|no se pudo|inusual|falhou|incomum|не удалось|необычн|失敗|失败|실패|विफल|असामान्य|oluşturulam|olusturulam|üretilemedi|uretilemedi|couldn.t (?:be )?(?:creat|generat)|could not (?:be )?(?:creat|generat)|unable to (?:creat|generat)|konnte nicht erstellt|impossible de (?:créer|génér)|no se pudo (?:crear|generar)/;
   const res = { iw: window.innerWidth, zoom: (window.outerWidth ? Math.round(window.innerWidth / window.outerWidth * 100) / 100 : 0),
                 light: 0, shadow: 0, dialog: 0, probes: [] };
   const roots = [document];
@@ -3721,10 +5079,10 @@ function flowFailDiag2() {
           let box = el, r = el.getBoundingClientRect(), steps = 0;
           for (let i = 0; i < 8 && box; i++) {
             const br = box.getBoundingClientRect();
-            if (br.width >= 120 && br.height >= 90) { r = br; steps = i; break; }
+            if (Math.max(br.width, br.height) >= 120 && Math.min(br.width, br.height) >= 60 && Math.max(br.width, br.height) <= 2.4 * Math.min(br.width, br.height)) { r = br; steps = i; break; }
             box = box.parentElement;
           }
-          const pass = !(r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900);
+          const pass = !(Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900);
           res.probes.push({ tag: el.tagName, tx: tv.slice(0, 24), own: Math.round(el.getBoundingClientRect().width) + 'x' + Math.round(el.getBoundingClientRect().height),
                             box: Math.round(r.width) + 'x' + Math.round(r.height), steps, pass, sh: root !== document });
         }
@@ -3739,6 +5097,20 @@ function flowFailDiag2() {
 // toast'ı gösterir ve DOSYA İNMEZ. Pipeline bunu algılayıp 7-10 dk beklemeden sonrakine geçer.
 // MAIN world, salt-okuma. Yalnız GÖRÜNÜR + KÜÇÜK (toast boyutu) + KISA metinli elemanda arar →
 // yanlış-pozitif önlenir.
+// Sayfa içinde (MAIN, salt-okuma): o an görünen kısa bildirim metinleri (toast / uyarı / durum satırı).
+function flowNoticeTexts() {
+  const out = [];
+  const sel = '[role="alert"], [role="status"], [aria-live="assertive"], [aria-live="polite"], snack-bar-container, mat-snack-bar-container';
+  for (const el of document.querySelectorAll(sel)) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const t = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (t.length >= 8 && !out.includes(t)) out.push(t);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
 function flowDetectUpscaleError() {
   // ÇOK DİLLİ: toast metni her dilde farklı; eski regex TR/EN'di → diğer dillerde upscale
   // hatası hiç algılanmayıp pipeline 7-10 dk boşuna bekliyordu ("takıldı" görüntüsü).
@@ -3775,15 +5147,15 @@ function flowCollectTiles() {
   // KESİN referans kimliği: seçim sırasında yakalanan Flow medya kimlikleri (?name=). Feed
   // thumbnail'ında dosya adı yazmadığından ad-bazlı eşleşme referansları kaçırıyor; kimlik sabit.
   const refIds = window.__afRefIds || {};
-  const refIdOf = u => (u && (u.match(/[?&]name=([^&]+)/) || [])[1]) || '';
+  const refIdOf = u => (u && (u.match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1]) || '';
   // BAŞARISIZ / OLAĞAN DIŞI metinleri — ÇOK DİLLİ. Arayüz dili Google hesabına bağlı;
   // eski liste yalnız TR/EN'di → diğer dillerde başarısız tile HİÇ algılanmıyor, numara
   // ve bekleme davranışı şaşıyordu. Latin-dışı script'ler TR/EN arayüzünde görünemez →
   // eklemek güvenli (i18n kuralı); Latin kelimeler ayırt edici seçildi. Grid-tile boyut
   // filtresi (150-900×90-900) yanlış pozitifleri zaten eler.
-  const FAIL_RE = /başarısız|olağan dışı|olagan disi|unusual activity|failed|fehlgeschlagen|ungewöhnlich|échou|inhabituelle|non riuscit|insolit|no se pudo|inusual|falhou|incomum|не удалось|необычн|失敗|失败|실패|विफल|असामान्य|oluşturulam|olusturulam|üretilemedi|uretilemedi|couldn.t (?:be )?(?:creat|generat)|could not (?:be )?(?:creat|generat)|unable to (?:creat|generat)|konnte nicht erstellt|impossible de (?:créer|génér)|no se pudo (?:crear|generar)/;
+  const FAIL_RE = /başarısız|olağan dışı|olagan disi|unusual activity|generations too quickly|failed|fehlgeschlagen|ungewöhnlich|échou|inhabituelle|non riuscit|insolit|no se pudo|inusual|falhou|incomum|не удалось|необычн|失敗|失败|실패|विफल|असामान्य|oluşturulam|olusturulam|üretilemedi|uretilemedi|couldn.t (?:be )?(?:creat|generat)|could not (?:be )?(?:creat|generat)|unable to (?:creat|generat)|konnte nicht erstellt|impossible de (?:créer|génér)|no se pudo (?:crear|generar)/;
   // GEÇİCİ (throttle) uyarı metinleri — tile SONRA tamamlanır, sabırla beklenir.
-  const THROTTLE_RE = /olağan dışı|olagan disi|unusual activity|yoğun|yogun|ungewöhnlich|inhabituelle|insolit|inusual|incomum|необычн|異常|비정상|असामान्य|high demand/;
+  const THROTTLE_RE = /olağan dışı|olagan disi|unusual activity|generations too quickly|yoğun|yogun|ungewöhnlich|inhabituelle|insolit|inusual|incomum|необычн|異常|비정상|असामान्य|high demand/;
   const items = [];
   // ÖNCELİK: gerçek medya (complete) > üretiliyor > başarısız > referans.
   // Gerçek görsel asla 'başarısız' diye atlanmamalı; başarısız bir tile'da
@@ -3838,9 +5210,14 @@ function flowCollectTiles() {
   }
 
   // 1) Tamamlanmış medya — http/blob/data <img> ve <video>
+  // KART ÖLÇÜSÜ (2026-10-22): Flow'un ızgarası satır yüksekliğini sabit tutar → 9:16 kart DAR olur.
+  // Eski kural "en az 150 px GENİŞ" idi; dikey kartlar (ve dikey başarısız kartlar) hiç görülmedi,
+  // numaralar kaydı ve onarım yanlış promptları yeniden üretti. Şimdi yönden bağımsız: uzun kenar
+  // >= 150, kısa kenar >= 60, en fazla ~16:9'dan biraz uzun (ince şerit / banner kart sayılmaz).
+  // flowDownloadNth ve teşhis fonksiyonları AYNI ölçüyü kullanır (sıra birebir aynı kalsın).
   document.querySelectorAll('img, video').forEach(m => {
     const r = m.getBoundingClientRect();
-    if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) return;
+    if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) return;
     if (m.closest('[role="dialog"], [aria-modal="true"]')) return;
     const tag = m.tagName.toLowerCase();
     const isVideo = tag === 'video';
@@ -3870,7 +5247,7 @@ function flowCollectTiles() {
   // 1b) background-image ile gösterilen tile'lar (bazı complete tile'lar böyle)
   document.querySelectorAll('div, a, span').forEach(el => {
     const r = el.getBoundingClientRect();
-    if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) return;
+    if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) return;
     if (el.closest('[role="dialog"], [aria-modal="true"]')) return;
     const b = getComputedStyle(el).backgroundImage || '';
     if (!b.includes('url(')) return;
@@ -3901,10 +5278,10 @@ function flowCollectTiles() {
     let box = el, r = el.getBoundingClientRect();
     for (let i = 0; i < 6 && box; i++) {
       const br = box.getBoundingClientRect();
-      if (br.width >= 120 && br.height >= 90) { r = br; break; }
+      if (Math.max(br.width, br.height) >= 120 && Math.min(br.width, br.height) >= 60 && Math.max(br.width, br.height) <= 2.4 * Math.min(br.width, br.height)) { r = br; break; }
       box = box.parentElement;
     }
-    if (r.width < 80) return;
+    if (Math.min(r.width, r.height) < 60) return;
     pushItem(r, 'generating', false);
   });
 
@@ -3949,13 +5326,13 @@ function flowCollectTiles() {
       let box = el, r = el.getBoundingClientRect();
       for (let i = 0; i < 8 && box; i++) {
         const br = box.getBoundingClientRect();
-        if (br.width >= 120 && br.height >= 90) { r = br; break; }
+        if (Math.max(br.width, br.height) >= 120 && Math.min(br.width, br.height) >= 60 && Math.max(br.width, br.height) <= 2.4 * Math.min(br.width, br.height)) { r = br; break; }
         box = box.parentElement;
       }
       // SADECE GRID BOYUTUNDAKİ başarısız tile (complete ile AYNI ölçü aralığı 150-900×90-900).
       // Geniş "olağan dışı etkinlik" banner/toast'ları yanlışlıkla 'failed' sayılıp numarayı
       // şişirmesin diye elenir (v106 davranışı korunur).
-      if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) continue;
+      if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) continue;
       // REFERANS: yüklenen referans görseli yüklenirken kısa süre 'başarısız' görünebiliyor;
       // dosya-adı etiketi yakındaysa 'reference' işaretle (slot tüketmez, indirilmez).
       if (nearRefLabel(box || el)) { pushItem(r, 'reference', false); continue; }
@@ -3982,7 +5359,7 @@ function flowCollectTiles() {
   // son COMPLETE tile'ın name kimliği + ofset. Konum-bazlı anahtarın kaymasından doğan
   // tekrar-sayma (genIdx şişmesi → numara kayması) böylece ortadan kalkar.
   {
-    const nmeOf = u => (u && u.match(/[?&]name=([^&]+)/) || [])[1] || u || '';
+    const nmeOf = u => (u && u.match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1] || u || '';
     let anchor = 'head', off = 0;
     for (const it of items) {
       if (it.state === 'complete' && it.key) { anchor = nmeOf(it.key); off = 0; }
@@ -4009,9 +5386,9 @@ async function flowDownloadNth(targetInfo, qualityToken, forceVideo, pickerGuard
   // ile AYNI hariç tutma burada da uygulanır (eskiden yalnız collect'te vardı → menü yolunda
   // referans tile 'complete' sanılabiliyordu).
   const refIds = window.__afRefIds || {};
-  const refIdOf = u => (u && (u.match(/[?&]name=([^&]+)/) || [])[1]) || '';
+  const refIdOf = u => (u && (u.match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/) || [])[1]) || '';
   // flowCollectTiles ile AYNI çok dilli başarısız-metin listesi (iki fonksiyon özdeş kural).
-  const FAIL_RE = /başarısız|olağan dışı|olagan disi|unusual activity|failed|fehlgeschlagen|ungewöhnlich|échou|inhabituelle|non riuscit|insolit|no se pudo|inusual|falhou|incomum|не удалось|необычн|失敗|失败|실패|विफल|असामान्य|oluşturulam|olusturulam|üretilemedi|uretilemedi|couldn.t (?:be )?(?:creat|generat)|could not (?:be )?(?:creat|generat)|unable to (?:creat|generat)|konnte nicht erstellt|impossible de (?:créer|génér)|no se pudo (?:crear|generar)/;
+  const FAIL_RE = /başarısız|olağan dışı|olagan disi|unusual activity|generations too quickly|failed|fehlgeschlagen|ungewöhnlich|échou|inhabituelle|non riuscit|insolit|no se pudo|inusual|falhou|incomum|не удалось|необычн|失敗|失败|실패|विफल|असामान्य|oluşturulam|olusturulam|üretilemedi|uretilemedi|couldn.t (?:be )?(?:creat|generat)|could not (?:be )?(?:creat|generat)|unable to (?:creat|generat)|konnte nicht erstellt|impossible de (?:créer|génér)|no se pudo (?:crear|generar)/;
 
   // GÜVENLİK (eş zamanlılık): referans picker'ı (medya kütüphanesi dialog'u) AÇIKSA
   // indirme menüsünü AÇMA. Aksi halde ⋮ menüsü ile picker birbirini kapatır (kullanıcı
@@ -4035,7 +5412,7 @@ async function flowDownloadNth(targetInfo, qualityToken, forceVideo, pickerGuard
 
   // KARARLI KİMLİK: flowCollectTiles ile AYNI mantık (medya URL'inin ?name=XXX kimliği).
   // Hedef tile'ı KONUM yerine KİMLİĞE göre seçmek için (konum iki tarama arasında kayar).
-  const stableId = (u) => { const m = (u || '').match(/[?&]name=([^&]+)/); return m ? m[1] : (u || ''); };
+  const stableId = (u) => { if (/^F\|/.test(u || '')) return u; const m = (u || '').match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/); return m ? m[1] : (u || ''); };
 
   // ── tile listesini eleman referanslı oluştur (flowCollectTiles ile AYNI) ──
   const items = [];
@@ -4077,7 +5454,7 @@ async function flowDownloadNth(targetInfo, qualityToken, forceVideo, pickerGuard
   // 1) complete medya — http/blob/data <img>, <video>
   document.querySelectorAll('img, video').forEach(m => {
     const r = m.getBoundingClientRect();
-    if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) return;
+    if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) return;
     if (m.closest('[role="dialog"], [aria-modal="true"]')) return;
     const tag = m.tagName.toLowerCase();
     const isVideo = tag === 'video';
@@ -4103,7 +5480,7 @@ async function flowDownloadNth(targetInfo, qualityToken, forceVideo, pickerGuard
   // 1b) background-image tile'ları
   document.querySelectorAll('div, a, span').forEach(el => {
     const r = el.getBoundingClientRect();
-    if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) return;
+    if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) return;
     if (el.closest('[role="dialog"], [aria-modal="true"]')) return;
     const b = getComputedStyle(el).backgroundImage || '';
     if (!b.includes('url(')) return;
@@ -4127,10 +5504,10 @@ async function flowDownloadNth(targetInfo, qualityToken, forceVideo, pickerGuard
     let box = el, r = el.getBoundingClientRect();
     for (let i = 0; i < 6 && box; i++) {
       const br = box.getBoundingClientRect();
-      if (br.width >= 120 && br.height >= 90) { r = br; break; }
+      if (Math.max(br.width, br.height) >= 120 && Math.min(br.width, br.height) >= 60 && Math.max(br.width, br.height) <= 2.4 * Math.min(br.width, br.height)) { r = br; break; }
       box = box.parentElement;
     }
-    if (r.width < 80) return;
+    if (Math.min(r.width, r.height) < 60) return;
     pushItem(box || el, r, 'generating', false);
   });
   // 3) başarısız — DERİN TARAMA (v112, flowCollectTiles ile AYNI kural): TreeWalker ile
@@ -4166,10 +5543,10 @@ async function flowDownloadNth(targetInfo, qualityToken, forceVideo, pickerGuard
       let box = el, r = el.getBoundingClientRect();
       for (let i = 0; i < 8 && box; i++) {
         const br = box.getBoundingClientRect();
-        if (br.width >= 120 && br.height >= 90) { r = br; break; }
+        if (Math.max(br.width, br.height) >= 120 && Math.min(br.width, br.height) >= 60 && Math.max(br.width, br.height) <= 2.4 * Math.min(br.width, br.height)) { r = br; break; }
         box = box.parentElement;
       }
-      if (r.width < 150 || r.height < 90 || r.width > 900 || r.height > 900) continue;
+      if (Math.max(r.width, r.height) < 150 || Math.min(r.width, r.height) < 60 || Math.max(r.width, r.height) > 2.4 * Math.min(r.width, r.height) || r.width > 900 || r.height > 900) continue;
       pushItem(box || el, r, 'failed', false);
     }
   }
@@ -4681,6 +6058,155 @@ async function ensureNormalModeOnFlow() {
 // Mod/oran sabit id (…-trigger-KOD) ile; adet/süre sayısal sekme ETİKETİ ('x' vs 's')
 // ile bulunur (ikisi de sayısal id taşıdığından id ile ayırt edilemez); model ikon
 // temizlenmiş metinle eşleştirilir. Hepsi dilden/class'tan bağımsız.
+// ── Prompt başına boyut ──────────────────────────────────────────────────────
+const ASPECT_LABELS = { LANDSCAPE: '16:9', LANDSCAPE_4_3: '4:3', SQUARE: '1:1', PORTRAIT_3_4: '3:4', PORTRAIT: '9:16' };
+// Bu prompt hangi boyutta üretilmeli? Koşuda hiç boyut etiketi yoksa null: ayara hiç dokunulmaz.
+function wantedAspect(idx) {
+  const tags = state.promptAspects || [];
+  if (!tags.some(a => a)) return null;
+  return tags[idx] || (state.genSettings && state.genSettings.aspect) || 'LANDSCAPE';
+}
+// Gerekirse Flow'un boyut ayarını değiştirir. Seçildiği sayfada DOĞRULANIRSA hatırlanır; sonraki
+// aynı boyutlu promptlarda Flow'a hiç dokunulmaz. Olmazsa Logs'a açıkça yazılır ve prompt mevcut
+// boyutta gönderilir (koşu durmaz).
+async function ensureAspect(tabId, idx) {
+  const want = wantedAspect(idx);
+  if (!want || want === state.curAspect) return;
+  const r = await withUi(() => runFuncRaw(tabId, flowSetAspect, [want]));
+  const num = '#' + ((state.promptLabels && state.promptLabels[idx]) || (idx + 1));
+  if (r && r.ok) {
+    state.curAspect = want;
+    logEvent('size', 'Size ' + ASPECT_LABELS[want] + ' from ' + num + ' on');
+  } else {
+    state.curAspect = '';
+    if (r && r.diag && !state.aspectDiagLogged) { state.aspectDiagLogged = true; logEvent('diag', 'SIZE ' + String(r.diag).slice(0, 900)); }
+    logEvent('error', 'Could not set the size ' + ASPECT_LABELS[want] + ' for ' + num +
+                      ' — Flow\'s size setting was not found or did not change. It was sent in the current size.');
+  }
+}
+
+// Sayfa içinde (MAIN, self-contained): Flow'un ayar panelini açıp istenen boyut düğmesini seçer,
+// seçildiğini doğrular (durum öznitelikleri ya da görünüş), paneli kapatır. Önce güvenilir tıklama (content.js köprüsü
+// → arka plan → chrome.debugger), olmazsa applyGenerationSettings'in sentetik tıklaması.
+// Dönüş: { ok, found, selected }.
+async function flowSetAspect(code) {
+  const wait = ms => (window.__afWait ? window.__afWait(ms) : new Promise(r => setTimeout(r, ms)));
+  const isVis = el => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity) > 0;
+  };
+  function tclick(el) {
+    return new Promise(res => {
+      if (!el || !el.isConnected || document.documentElement.getAttribute('data-fox-bridge') !== '1') return res(false);
+      const id = 'f' + Math.random().toString(36).slice(2, 12);
+      let hit = false, settled = false;
+      const onDown = e => { const t = e.target; if (e.isTrusted && t && (el === t || el.contains(t) || t.contains(el))) hit = true; };
+      const onMsg = ev => { if (ev.source === window && ev.data && ev.data.__foxDone === id) finish(!!ev.data.ok); };
+      function finish(ok) {
+        if (settled) return; settled = true;
+        window.removeEventListener('message', onMsg);
+        document.removeEventListener('pointerdown', onDown, true);
+        el.removeAttribute('data-fox-t');
+        res(ok && hit);
+      }
+      document.addEventListener('pointerdown', onDown, true);
+      el.setAttribute('data-fox-t', id);
+      window.addEventListener('message', onMsg);
+      window.postMessage({ __foxTrusted: id, count: 1 }, '*');
+      setTimeout(() => finish(false), 6000);
+    });
+  }
+  function synthClick(el) {
+    const r = el.getBoundingClientRect();
+    const base = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      try { const Ev = type.startsWith('pointer') ? PointerEvent : MouseEvent; el.dispatchEvent(new Ev(type, base)); } catch (_) {}
+    }
+  }
+  const click = async el => { if (!(await tclick(el))) synthClick(el); };
+  // Görünen yazı: ikon yazısı (Google Symbols / Material yazı tipi, ör. "crop_16_9", "arrow_drop_down")
+  // hariç. Flow'un yeni düğmelerinde kimlik/rol yok; tek güvenilir işaret kullanıcının gördüğü etiket.
+  const labelOf = el => {
+    let out = '';
+    const walk = n => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) out += c.nodeValue;
+        else if (c.nodeType === 1 && c.tagName !== 'I' && !/symbol|icon|material/i.test(getComputedStyle(c).fontFamily || '')) walk(c);
+      }
+    };
+    walk(el);
+    return out.replace(/\s+/g, ' ').trim();
+  };
+  // Flow'un ayar "hapı" (prompt kutusunun altında, ör. "Nano Banana Pro x1"). 2026-10 Flow'unda
+  // aria-haspopup TAŞIMIYOR (yalnız "+" taşıyor) → etiketinden bulunur: model adı ya da adet (x1-x4);
+  // birden çoksa en alttaki. Eski arayüz için "menu" yedeği.
+  function findOpener() {
+    const pills = [...document.querySelectorAll('button')].filter(isVis)
+      .filter(b => b.getBoundingClientRect().top > innerHeight * 0.55 && /banana|imagen|veo|\bx[1-4]$/i.test(labelOf(b)))
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+    return pills[0] || [...document.querySelectorAll('button[aria-haspopup="menu"]')].filter(isVis)
+      .find(b => { const r = b.getBoundingClientRect(); return r.top > innerHeight * 0.55 && r.left > innerWidth * 0.3; }) || null;
+  }
+  const SIZE_LABEL = { LANDSCAPE: '16:9', LANDSCAPE_4_3: '4:3', SQUARE: '1:1', PORTRAIT_3_4: '3:4', PORTRAIT: '9:16' };
+  const SIZE_RE = /-trigger-(LANDSCAPE|LANDSCAPE_4_3|SQUARE|PORTRAIT_3_4|PORTRAIT)$/;
+  const LABELS = Object.values(SIZE_LABEL);
+  // Boyut düğmeleri: Radix kimliği "...-trigger-KOD" ya da etiketi tam olarak "16:9" vb.
+  const sizeGroup = () => [...document.querySelectorAll('button, [role="tab"], [role="radio"], [id*="-trigger-"]')]
+    .filter(isVis).filter(el => SIZE_RE.test(el.id || '') || LABELS.includes(labelOf(el)))
+    .filter((el, i, all) => !all.some(o => o !== el && el.contains(o)));   // iç içe ise en içteki
+  const sizeBtn = (group, code) => group.find(el => (el.id || '').endsWith('-trigger-' + code)) ||
+                                   group.find(el => labelOf(el) === SIZE_LABEL[code]) || null;
+  const stateAttr = el => ['aria-selected', 'aria-pressed', 'aria-checked'].some(a => el.hasAttribute(a)) ||
+                          /^(active|inactive|on|off|checked|unchecked)$/.test(el.getAttribute('data-state') || '');
+  const attrOn = el => el.getAttribute('aria-selected') === 'true' || /^(active|on|checked)$/.test(el.getAttribute('data-state') || '') ||
+                       el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true';
+  // Seçili mi? Önce durum öznitelikleri. Flow hiç koymuyorsa görünüş: seçilen düğme, geri kalanı
+  // birbirinin aynı olan gruptan TEK farklı olandır (sınıf ya da arka plan). Önceki seçim hâlâ
+  // farklı görünüyorsa geri kalanlar aynı olmaz → "seçilmedi" (üzerindeki fare de yanıltmaz).
+  const isOn = (el, group) => {
+    if (group.some(stateAttr)) return attrOn(el);
+    const lone = f => { const rest = group.filter(g => g !== el).map(f); return rest.length >= 2 && rest.every(x => x === rest[0]) && rest[0] !== f(el); };
+    return lone(g => String(g.className || '')) || lone(g => getComputedStyle(g).backgroundColor);
+  };
+  // Bulunamazsa Logs'a yazılacak sayfa tarifi (sayfanın alt yarısındaki düğmeler): Flow arayüzü yine
+  // değişirse tahmin etmeden düzeltilir. Biçim: haspopup/rol/kimlik-sonu:etiket.
+  const diag = () => [...document.querySelectorAll('button, [role="tab"], [role="radio"]')].filter(isVis)
+    .filter(b => b.getBoundingClientRect().top > innerHeight * 0.4).slice(-22)
+    .map(b => [b.getAttribute('aria-haspopup'), b.getAttribute('role'), (b.id || '').split('-trigger-')[1]].filter(Boolean).join('/') +
+              ':' + labelOf(b).slice(0, 22)).join(' | ');
+  // Kapat: Escape; panel hâlâ açıksa hapa bir daha basılır (aç/kapa).
+  const close = async opener => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    await wait(250);
+    if (opener && opener.isConnected && sizeGroup().length) { await click(opener); await wait(300); }
+  };
+
+  let opener = null;
+  let tab = sizeBtn(sizeGroup(), code);
+  if (!tab) {
+    opener = findOpener();
+    if (!opener) return { ok: false, found: false, why: 'no_opener', diag: 'closed: ' + diag() };
+    await click(opener); await wait(700);
+    tab = sizeBtn(sizeGroup(), code);
+  }
+  if (!tab) { const dg = 'open: ' + diag(); await close(opener); return { ok: false, found: false, why: 'no_tab', diag: dg }; }
+  if (!isOn(tab, sizeGroup())) {
+    await click(tab);
+    for (let i = 0; i < 10; i++) {           // React düğmeyi yeniden çizebilir → her turda yeniden bul
+      await wait(150);
+      const g = sizeGroup(), t = sizeBtn(g, code);
+      if (t && isOn(t, g)) break;
+    }
+  }
+  const g = sizeGroup(), t = sizeBtn(g, code);
+  const selected = !!t && isOn(t, g);
+  const dg = selected ? '' : 'picked: ' + diag();
+  await close(opener);
+  return { ok: selected, found: true, selected: selected ? code : '', diag: dg || undefined };
+}
+
 async function applyGenerationSettings(settings) {
   const s = settings || {};
   const log = (...a) => console.log('[FoX][ayar]', ...a);
@@ -4707,69 +6233,129 @@ async function applyGenerationSettings(settings) {
       while (f) { const p = f.pendingProps || f.memoizedProps || {}; if (typeof p.onClick === 'function') { p.onClick({ type: 'click', isTrusted: true, target: el, currentTarget: el, bubbles: true, preventDefault() {}, stopPropagation() {}, nativeEvent: {} }); return; } f = f.return; }
     } catch (_) {}
   }
-  const clickEl = el => { realClick(el); try { el.click(); } catch (_) {} fiberClick(el); };
+  // Güvenilir tıklama (content.js köprüsü → chrome.debugger); köprü yoksa ya da tutmazsa sentetik.
+  function tclick(el) {
+    return new Promise(res => {
+      if (!el || !el.isConnected || document.documentElement.getAttribute('data-fox-bridge') !== '1') return res(false);
+      const id = 'f' + Math.random().toString(36).slice(2, 12);
+      let hit = false, settled = false;
+      const onDown = e => { const t = e.target; if (e.isTrusted && t && (el === t || el.contains(t) || t.contains(el))) hit = true; };
+      const onMsg = ev => { if (ev.source === window && ev.data && ev.data.__foxDone === id) finish(!!ev.data.ok); };
+      function finish(ok) {
+        if (settled) return; settled = true;
+        window.removeEventListener('message', onMsg);
+        document.removeEventListener('pointerdown', onDown, true);
+        el.removeAttribute('data-fox-t');
+        res(ok && hit);
+      }
+      document.addEventListener('pointerdown', onDown, true);
+      el.setAttribute('data-fox-t', id);
+      window.addEventListener('message', onMsg);
+      window.postMessage({ __foxTrusted: id, count: 1 }, '*');
+      setTimeout(() => finish(false), 6000);
+    });
+  }
+  const clickEl = async el => { if (await tclick(el)) return; realClick(el); try { el.click(); } catch (_) {} fiberClick(el); };
+  // Aç/kapa düğmeleri (ayar hapı, model açılır düğmesi) için TEK basış: yukarıdaki üçlü yedek bunları
+  // açıp hemen geri kapatır.
+  const openEl = async el => { if (await tclick(el)) return; realClick(el); };
 
+  // Görünen yazı: ikon yazısı (Google Symbols / Material yazı tipi, ör. "crop_16_9", "arrow_drop_down")
+  // hariç. Flow'un yeni düğmelerinde kimlik/rol yok; tek güvenilir işaret kullanıcının gördüğü etiket.
+  const labelOf = el => {
+    let out = '';
+    const walk = n => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) out += c.nodeValue;
+        else if (c.nodeType === 1 && c.tagName !== 'I' && !/symbol|icon|material/i.test(getComputedStyle(c).fontFamily || '')) walk(c);
+      }
+    };
+    walk(el);
+    return out.replace(/\s+/g, ' ').trim();
+  };
+  // Flow'un ayar "hapı" (prompt kutusunun altında, ör. "Nano Banana Pro x1"). 2026-10 Flow'unda
+  // aria-haspopup TAŞIMIYOR (yalnız "+" taşıyor) → etiketinden bulunur: model adı ya da adet (x1-x4);
+  // birden çoksa en alttaki. Eski arayüz için "menu" yedeği.
   function findOpener() {
-    return [...document.querySelectorAll('button[aria-haspopup="menu"]')].filter(isVis)
+    const pills = [...document.querySelectorAll('button')].filter(isVis)
+      .filter(b => b.getBoundingClientRect().top > innerHeight * 0.55 && /banana|imagen|veo|\bx[1-4]$/i.test(labelOf(b)))
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+    return pills[0] || [...document.querySelectorAll('button[aria-haspopup="menu"]')].filter(isVis)
       .find(b => { const r = b.getBoundingClientRect(); return r.top > innerHeight * 0.55 && r.left > innerWidth * 0.3; }) || null;
   }
-  function clickTabBySuffix(suffix) {
-    const t = [...document.querySelectorAll(`[role="tab"][id$="-trigger-${suffix}"]`)].filter(isVis)[0];
-    if (t) { clickEl(t); return true; }
+  const SIZE_LABEL = { LANDSCAPE: '16:9', LANDSCAPE_4_3: '4:3', SQUARE: '1:1', PORTRAIT_3_4: '3:4', PORTRAIT: '9:16', IMAGE: 'Image', VIDEO: 'Video' };
+  // Mod / boyut / alt sekme düğmeleri: Radix kimliği "...-trigger-KOD"; yoksa (yeni Flow) görünen etiket.
+  async function clickTabBySuffix(suffix) {
+    const t = [...document.querySelectorAll(`[id$="-trigger-${suffix}"]`)].filter(isVis)[0] ||
+              (SIZE_LABEL[suffix] && [...document.querySelectorAll('button, [role="tab"], [role="radio"]')].filter(isVis)
+                .find(b => labelOf(b) === SIZE_LABEL[suffix]));
+    if (t) { await clickEl(t); return true; }
     log('sekme bulunamadı (id):', suffix); return false;
   }
-  // Sayısal sekme: kind 'count' → etikette 'x', 'duration' → etikette 's' (oran ':' hariç)
-  function clickNumericTab(num, kind) {
-    const tabs = [...document.querySelectorAll('[role="tab"]')].filter(isVis);
+  // Sayısal düğme: kind 'count' → etikette 'x' (x1-x4), 'duration' → etikette 's' (oran ':' hariç)
+  async function clickNumericTab(num, kind) {
+    if (kind === 'count') {   // yeni Flow: adet düğmeleri de "-trigger-N" kimliği taşıyabilir
+      const byId = [...document.querySelectorAll(`[id$="-trigger-${num}"]`)].filter(isVis)[0];
+      if (byId) { await clickEl(byId); return true; }
+    }
+    const tabs = [...document.querySelectorAll('[role="tab"], [id*="-trigger-"], button')].filter(isVis).filter(b => b !== opener);
     const t = tabs.find(tab => {
-      const l = cleanText(tab);
-      if (l.includes(':')) return false;
+      const l = labelOf(tab);
+      if (l.length > 6 || l.includes(':')) return false;
       if (l.replace(/\D/g, '') !== String(num)) return false;
       return kind === 'count' ? /x/i.test(l) : (/s/i.test(l) && !/x/i.test(l));
     });
-    if (t) { clickEl(t); return true; }
+    if (t) { await clickEl(t); return true; }
     log(kind + ' sekmesi bulunamadı:', num); return false;
   }
 
   const opener = findOpener();
   if (!opener) { log('UYARI: ayar paneli açan buton yok'); return { success: false, error: 'opener_not_found' }; }
-  if (opener.getAttribute('aria-expanded') !== 'true') { clickEl(opener); await wait(650); }
+  if (opener.getAttribute('aria-expanded') !== 'true') { await openEl(opener); await wait(700); }
 
-  if (s.mode)     { clickTabBySuffix(s.mode);          await wait(750); } // mod değişince liste yenilenir
+  if (s.mode)     { await clickTabBySuffix(s.mode);          await wait(750); } // mod değişince liste yenilenir
   // v119: VİDEO alt sekmesi — 'VIDEO_FRAMES' (Kareler) | 'VIDEO_REFERENCES' (Malzemeler).
   // Panel ZATEN açık olduğundan ek açma gerekmez. Alan yoksa (eski payload / IMAGE modu)
   // hiç dokunulmaz → mevcut davranış birebir korunur.
-  if (s.frameTab) { clickTabBySuffix(s.frameTab);      await wait(650); }
-  if (s.aspect)   { clickTabBySuffix(s.aspect);        await wait(450); }
-  if (s.count)    { clickNumericTab(s.count, 'count'); await wait(450); }
-  if (s.duration) { clickNumericTab(s.duration, 'duration'); await wait(450); }
+  if (s.frameTab) { await clickTabBySuffix(s.frameTab);      await wait(650); }
+  if (s.aspect)   { await clickTabBySuffix(s.aspect);        await wait(450); }
+  if (s.count)    { await clickNumericTab(s.count, 'count'); await wait(450); }
+  if (s.duration) { await clickNumericTab(s.duration, 'duration'); await wait(450); }
 
+  let chosenModel = null, modelMissing = null;
   if (s.model) {
     const openerRect = opener.getBoundingClientRect();
-    const modelTrigger = [...document.querySelectorAll('button[aria-haspopup="menu"]')].filter(isVis)
-      .find(b => { const r = b.getBoundingClientRect(); return b !== opener && r.top > innerHeight * 0.55 && r.bottom <= openerRect.top + 5; });
+    // Panelin içindeki model açılır düğmesi (hapın üstünde): eski "menu" düğmesi ya da etiketi model adı.
+    const modelTrigger = [...document.querySelectorAll('button')].filter(isVis)
+      .find(b => { const r = b.getBoundingClientRect(); return b !== opener && r.top > innerHeight * 0.4 && r.bottom <= openerRect.top + 5 &&
+                   (b.getAttribute('aria-haspopup') === 'menu' || /banana|imagen|veo/i.test(labelOf(b))); });
     if (modelTrigger) {
-      if (modelTrigger.getAttribute('aria-expanded') !== 'true') { clickEl(modelTrigger); await wait(550); }
-      const items = [...document.querySelectorAll('[role="menuitem"]')].filter(isVis);
+      if (modelTrigger.getAttribute('aria-expanded') !== 'true') { await openEl(modelTrigger); await wait(550); }
+      const items = [...document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')].filter(isVis);
       const want = norm(s.model);
-      const item = items.find(i => norm(cleanText(i)) === want) || items.find(i => norm(cleanText(i)).includes(want));
+      // Önce birebir ad. Yoksa yalnız aynı modelin YENİ SÜRÜMÜ ("Nano Banana 2" → "Nano Banana 2.1"):
+      // adın devamı yalnız rakamsa. Başka bir varyanta ("2 Lite", "2 Pro") ASLA düşülmez — eski
+      // "içeriyor mu" kuralı Flow'un 2.1'e geçişinde "Nano Banana 2" için 2 Lite'ı seçiyordu.
+      const item = items.find(i => norm(labelOf(i)) === want) ||
+                   items.find(i => { const n = norm(labelOf(i)); return n.startsWith(want) && /^\d+$/.test(n.slice(want.length)); });
       if (item) {
-        log('model seçiliyor:', cleanText(item)); clickEl(item); await wait(500);
+        chosenModel = labelOf(item).replace(/^[^\p{L}\p{N}]+/u, '');   // "🍌 Nano Banana 2.1" → ad
+        log('model seçiliyor:', chosenModel); await clickEl(item); await wait(500);
         // MODELE ÖZEL SÜRE: 10s sekmesi Flow'da yalnız Omni Flash seçiliyken listelenir,
         // yani yukarıdaki ilk deneme (model henüz değişmemişken) sekmeyi bulamaz. Model
         // değişince süre sekmeleri yenilendiği için burada TEKRAR uygulanır. 4/6/8 sn
         // akışları bu bloğa hiç girmez → mevcut davranış birebir korunur.
-        if (s.duration > 8) { clickNumericTab(s.duration, 'duration'); await wait(450); }
+        if (s.duration > 8) { await clickNumericTab(s.duration, 'duration'); await wait(450); }
       }
-      else log('model bulunamadı:', s.model, '| mevcut:', items.map(i => cleanText(i)));
-    } else log('model açılır menüsü yok');
+      else { modelMissing = s.model; log('model bulunamadı:', s.model, '| mevcut:', items.map(i => labelOf(i))); }
+    } else { modelMissing = s.model; log('model açılır menüsü yok'); }
   }
 
   // Paneli kapat
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
   await wait(150);
   log('uygulandı:', JSON.stringify(s));
-  return { success: true };
+  return { success: true, model: chosenModel, modelMissing };
 }
 
 // ── Flow ayar panelinden HER İKİ MODUN seçeneklerini OKU — MAIN world, self-contained ──
@@ -4877,7 +6463,376 @@ async function readFlowGenOptionsAll() {
   return result;
 }
 
+// ── Kompozitör yoklaması (MAIN world, self-contained) ─────────────────────
+// HİÇBİR ŞEYE TIKLAMAZ. Prompt editörünü, gönder butonunu ve "Ajan" pilini bulur;
+// konum + durum döndürür. Tıklama/yazma arka planda güvenilir girdiyle yapılır (CDP).
+// Sayfayı KAYDIRMAZ: indirme hattı galerinin kaydırma konumuna dayanır.
+// mode: 'probe'     → yalnız bak
+//       'selectAll' → editörü odakla + tüm içeriği seç (sonraki insertText yerine yazar)
+//       'focusEnd'  → editörü odakla + imleci sona al (Enter için)
+//       'focusButton' / 'focusAgent' / 'focusAgentClose' → o öğeyi odakla (Space ile basılır)
+//       'diag'      → probe + kompozitör çevresinin kısa dökümü (kalıcı loga yazılır)
+function flowComposerProbe(mode) {
+  function isVis(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const s = window.getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+           s.visibility !== 'hidden' && parseFloat(s.opacity) > 0;
+  }
+  function isEnabled(b) {
+    if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+    const s = window.getComputedStyle(b);
+    return s.pointerEvents !== 'none' && parseFloat(s.opacity) >= 0.15;
+  }
+  const label = el => ((el.getAttribute('aria-label') || '') + ' ' + (el.title || '') + ' ' +
+                       (el.textContent || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+  // Tıklama noktası: Auto Flow gibi genişliğin fx'i kadar içeride (butonda %25 — sağdaki
+  // olası açılır ok/menü kısmına değmesin), dikeyde orta. O noktada elementFromPoint
+  // GERÇEKTEN bu öğeyi mi veriyor? Üstünü bir katman örtüyorsa hittable=false →
+  // güvenilir tıklama yapılmaz (yanlış şeye basmaktansa eski yola düşmek iyidir).
+  function spot(el, fx) {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width * fx, y = r.top + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    return { x, y, w: Math.round(r.width), h: Math.round(r.height),
+             hittable: !!hit && (hit === el || el.contains(hit)) };
+  }
+  const textOf = el => ((el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? el.value : el.textContent) || '';
+
+  // 1) Editör — Flow'un yeni kompozitörü div[role="textbox"]; eski contenteditable/textarea da.
+  //    En alttaki kompozitördür; ajan sohbet kutusu da görünürse aynı hizadakilerden EN GENİŞ olanı.
+  const EDIT = '[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea';
+  const eds = [...document.querySelectorAll(EDIT)]
+    .filter(el => isVis(el) && !el.closest('[aria-hidden="true"]'));
+  eds.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+  let ed = null;
+  if (eds.length) {
+    const lowTop = eds[0].getBoundingClientRect().top;
+    const row = eds.filter(e => lowTop - e.getBoundingClientRect().top < 40);
+    row.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
+    ed = row[0];
+    if (!ed.isContentEditable && ed.tagName !== 'TEXTAREA') {
+      const inner = ed.querySelector('[contenteditable]:not([contenteditable="false"]), textarea');
+      if (inner) ed = inner;
+    }
+  }
+
+  let focused = false;
+  if (ed && (mode === 'selectAll' || mode === 'focusEnd')) {
+    try {
+      ed.focus({ preventScroll: true });
+      if (ed.tagName === 'TEXTAREA') {
+        const n = ed.value.length;
+        if (mode === 'selectAll') ed.select(); else ed.setSelectionRange(n, n);
+      } else {
+        const range = document.createRange();
+        range.selectNodeContents(ed);
+        if (mode === 'focusEnd') range.collapse(false);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (_) {}
+    const a = document.activeElement;
+    focused = !!a && (a === ed || ed.contains(a) || a.contains(ed));
+  }
+
+  // 2) Gönder butonu — FoX'un eski kuralı: anahtar kelime + kara liste, kompozitöre dikey
+  //    yakınlık, en SAĞDAKİ. Metin eşleşmesi yoksa editörün sağındaki ok ikonlu küçük buton.
+  //    "stop/durdur" kara listede: üretim sürerken gönderin yerini alan durdur butonuna basmayız.
+  const KW    = ['oluştur', 'olustur', 'generate', 'gönder', 'gonder', 'send', 'create', 'submit'];
+  const BLACK = ['play_circle', 'creator', 'write', 'indir', 'download', 'more_vert', 'favorite',
+                 'favori', 'share', 'paylas', 'animasyon', 'warning', 'başarısız', 'basarisiz',
+                 'failed', 'içerik', 'icerik', 'unusual', 'olağan', 'olagan', 'uyarı', 'uyari',
+                 'tekrar', 'retry', 'regenerate', 'stop', 'durdur', 'ajan', 'agent'];
+  const ARROW = /arrow_forward|arrow_upward|arrow_right_alt|north_east|\bsend\b/;
+  const CLEAR = /\bclose\b|\bclear\b|backspace|\bdelete\b|cancel|temizle/;
+  const btns = [...document.querySelectorAll('button, [role="button"]')].filter(isVis)
+    .filter(b => b.getBoundingClientRect().height <= 120);
+  const er = ed ? ed.getBoundingClientRect() : null;
+  const cy = er ? er.top + er.height / 2 : 0;
+  const nearEd = b => {
+    if (!er) return true;
+    const r = b.getBoundingClientRect();
+    return Math.abs((r.top + r.height / 2) - cy) < Math.max(180, er.height * 2.5);
+  };
+  const byRight = (a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right;
+  let btn = null;
+  const kw = btns.filter(b => {
+    const s = label(b);
+    return !BLACK.some(k => s.includes(k)) && KW.some(k => s.includes(k));
+  });
+  const kwNear = kw.filter(nearEd);
+  if (kwNear.length) btn = kwNear.sort(byRight)[0];
+  else if (kw.length && !er) btn = kw.sort(byRight)[0];
+  else if (er) {
+    const icon = btns.filter(b => {
+      const r = b.getBoundingClientRect(), s = label(b);
+      return r.width <= 120 && nearEd(b) && (r.left + r.width / 2) > (er.left + er.width * 0.5) &&
+             !BLACK.some(k => s.includes(k)) && !CLEAR.test(s);
+    });
+    const arrows = icon.filter(b => ARROW.test(label(b)));
+    btn = (arrows.length ? arrows : icon).sort(byRight)[0] || null;
+  }
+  const stop = btns.some(b => nearEd(b) && /\bstop\b|stop_circle|durdur/.test(label(b)));
+
+  // 3) Ajan modu — eski ensureNormalModeOnFlow'un kuralları: kompozitör barında
+  //    aria-pressed taşıyan "Ajan/Agent" pili; pil yoksa sağ üstteki panel kapatma (X) butonu.
+  //    Metin DÜĞÜM DÜĞÜM okunur: textContent bitişik öğeleri yapıştırır ("Agent"+"close" →
+  //    "Agentclose", ikonlu pil "smart_toyAgent") ve kelime eşleşmesi kaçar. Sınırlar Unicode
+  //    harflerine göre (JS \b Kiril "агент"i hiç eşleştirmez).
+  const AGENT_RE = /(?:^|[^\p{L}])(?:agente|agent|ajan|агент)(?:[^\p{L}]|$)/iu;
+  const words = (n, cap) => {
+    const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    const parts = []; let t, len = 0;
+    while ((t = w.nextNode()) && len < cap) { parts.push(t.nodeValue); len += t.nodeValue.length; }
+    return parts;
+  };
+  const pill = [...document.querySelectorAll('button[aria-pressed]')].filter(isVis)
+    .find(b => AGENT_RE.test(b.getAttribute('aria-label') || '') ||
+               words(b, 200).some(x => /^(ajan|agent|agente|агент)$/i.test(x.trim()))) || null;
+  // Kapatma butonu artık GERÇEK tıklama alıyor; sağ üstteki herhangi bir X (çerez bandı,
+  // "yenilikler" penceresi...) basılmasın diye yalnız DAR bir panelin içindeyse ve o panel
+  // "Agent/Ajan" diyorsa kabul edilir. Kanıt yoksa dokunulmaz (eski sentetik yol denemeye devam eder).
+  const inAgentPanel = b => {
+    let n = b.parentElement;
+    for (let d = 0; n && n !== document.body && d < 8; d++, n = n.parentElement) {
+      if (n.getBoundingClientRect().width > window.innerWidth * 0.6) return false; // sayfa geneline ulaştı
+      if (AGENT_RE.test(n.getAttribute('aria-label') || '') || AGENT_RE.test(words(n, 600).join(' '))) return true;
+    }
+    return false;
+  };
+  let panelX = null;
+  if (!pill) {
+    const closeRe = /\bclose\b|kapat|schließen|cerrar|fermer|закры|chiudi|fechar/i;
+    panelX = [...document.querySelectorAll('button')].filter(isVis).filter(b => {
+      const r = b.getBoundingClientRect();
+      if (!(r.top < 220 && r.left > window.innerWidth * 0.45)) return false;
+      const ic = b.querySelector('i');
+      return ((ic && ic.textContent.trim().toLowerCase() === 'close') ||
+              closeRe.test(b.getAttribute('aria-label') || b.title || b.textContent || '')) && inAgentPanel(b);
+    }).sort(byRight)[0] || null;
+  }
+
+  const busy = [...document.querySelectorAll('div, span')].filter(el => {
+    const t = (el.textContent || '').trim();
+    return /^\d{1,3}\s*%$/.test(t) && !el.querySelector('*');
+  }).length;
+
+  let focusedTarget = false;
+  const tgt = mode === 'focusButton' ? btn : mode === 'focusAgent' ? pill : mode === 'focusAgentClose' ? panelX : null;
+  if (tgt) {
+    try { tgt.focus({ preventScroll: true }); } catch (_) {}
+    const a = document.activeElement;
+    focusedTarget = !!a && (a === tgt || tgt.contains(a));
+  }
+
+  const out = {
+    success: true,
+    focusedTarget,
+    editor: ed ? { ...spot(ed, 0.5), text: textOf(ed).slice(0, 3000), focused,
+                   tag: ed.tagName.toLowerCase(), role: ed.getAttribute('role') || '' } : null,
+    button: btn ? { ...spot(btn, 0.25), enabled: isEnabled(btn), label: label(btn).slice(0, 40) } : null,
+    stop,
+    agent: pill ? { ...spot(pill, 0.5), pressed: pill.getAttribute('aria-pressed') } : null,
+    agentClose: panelX ? spot(panelX, 0.5) : null,
+    busy
+  };
+
+  if (mode === 'diag') {
+    const ref = er ? { x: er.left + er.width / 2, y: cy } : { x: window.innerWidth / 2, y: window.innerHeight };
+    const dist = b => {
+      const r = b.getBoundingClientRect();
+      return Math.hypot(r.left + r.width / 2 - ref.x, r.top + r.height / 2 - ref.y);
+    };
+    out.diag = {
+      host: location.host, path: location.pathname.slice(0, 48),
+      iw: window.innerWidth, ih: window.innerHeight,
+      editors: eds.slice(0, 4).map(e => ({
+        tag: e.tagName.toLowerCase(), role: e.getAttribute('role') || '',
+        ce: e.getAttribute('contenteditable'), w: Math.round(e.getBoundingClientRect().width),
+        h: Math.round(e.getBoundingClientRect().height) })),
+      buttons: [...document.querySelectorAll('button, [role="button"]')].filter(isVis)
+        .sort((a, b) => dist(a) - dist(b)).slice(0, 14).map(b => ({
+          a: (b.getAttribute('aria-label') || '').slice(0, 30),
+          t: (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24),
+          w: Math.round(b.getBoundingClientRect().width), h: Math.round(b.getBoundingClientRect().height),
+          d: !isEnabled(b), p: b.getAttribute('aria-pressed') }))
+    };
+  }
+  return out;
+}
+
+async function probeComposer(tabId, mode) {
+  return await runFuncRaw(tabId, flowComposerProbe, [mode || 'probe']);
+}
+
+const normTxt = s => String(s || '').replace(/\s+/g, ' ').trim();
+function editorHasPrompt(ed, prompt) {
+  const have = normTxt(ed && ed.text), want = normTxt(prompt);
+  return have.length > 0 && want.length > 0 && have.includes(want.slice(0, 20));
+}
+
+// Gönderim oldu mu? Eski clickSendOnFlow'un sinyalleri + yeni arayüzün "durdur" butonu:
+// prompt kutusu boşaldı · buton pasifleşti · yeni "%" göstergesi · durdur butonu belirdi.
+function sentSignal(p, base) {
+  if (!p) return '';
+  if (base.text && p.editor && !normTxt(p.editor.text).includes(base.text.slice(0, 20))) return 'kutu-bos';
+  if (base.btnOn && p.button && !p.button.enabled) return 'btn-pasif';
+  if ((p.busy || 0) > base.busy) return 'uretiliyor';
+  if (!base.stop && p.stop) return 'durdur-belirdi';
+  return '';
+}
+
+async function confirmSent(tabId, base, ms) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    await pageSleep(tabId, 700);
+    const s = sentSignal(await probeComposer(tabId, 'probe'), base);
+    if (s) return s;
+  }
+  return '';
+}
+
+// Tanınmayan arayüzde kalıcı loga kısa bir kompozitör dökümü yazar — Chrome deposundan
+// okunup (LevelDB) yeni buton etiketleri tahmin edilmeden görülebilsin diye. Koşu başına
+// en çok 6 kez: 200 satırlık log dolup asıl kayıtlar silinmesin.
+let composerDiagCount = 0;
+async function logComposerDiag(tabId, why) {
+  if (composerDiagCount >= 6) return;
+  composerDiagCount++;
+  const d = await probeComposer(tabId, 'diag');
+  const pack = d ? {
+    editor: d.editor && { tag: d.editor.tag, role: d.editor.role, w: d.editor.w, h: d.editor.h },
+    button: d.button && { label: d.button.label, enabled: d.button.enabled, hittable: d.button.hittable },
+    stop: d.stop, agent: d.agent && d.agent.pressed, agentClose: !!d.agentClose,
+    cdp: !!chrome.debugger && !cdpDisabled, ...d.diag
+  } : 'tab not reachable';
+  logEvent('diag', 'COMPOSER ' + why + ' ' + JSON.stringify(pack).slice(0, 2400));
+}
+
+// Prompt'u kompozitöre yazar. Eski stagePromptToFlow önce 3 dk GÖNDER BUTONUNU bekliyordu;
+// 24 Eylül arayüzünde buton tanınmayınca her deneme 3 dk, 8 deneme ~24 dk sessiz takılma
+// demekti. Artık editörün görünmesi yeter: odakla, tümünü seç, güvenilir insertText.
+async function stagePromptTrusted(tabId, prompt) {
+  await ensureProjectView(tabId);   // düzenleyicide yazılan prompt görseli DÜZENLER, yeni üretmez
+  let p = null;
+  for (let i = 0; i < 30; i++) {
+    p = await probeComposer(tabId, 'probe');
+    if (p && p.editor) break;
+    if (!running()) return false;
+    await pageSleep(tabId, 2000);
+  }
+  if (!p || !p.editor) {
+    await logComposerDiag(tabId, 'no prompt editor');
+    return false;
+  }
+  if (await cdpAttach(tabId)) {
+    const f = await probeComposer(tabId, 'selectAll');
+    if (f && f.editor && f.editor.focused && await cdpInsertText(tabId, prompt)) {
+      await pageSleep(tabId, 600);
+      if (editorHasPrompt((await probeComposer(tabId, 'probe') || {}).editor, prompt)) {
+        console.log('[FoX][CDP] prompt yazıldı (güvenilir girdi)');
+        return true;
+      }
+    }
+    console.warn('[FoX][CDP] yazma doğrulanamadı → eski yapıştırma yöntemleri');
+  }
+  return await runFuncResult(tabId, stagePromptToFlow, [prompt]);
+}
+
+// Güvenilir bir gönderimin tutup tutmadığını görmek için beklenen süre. Her güvenilir
+// Enter/tıklama GERÇEK bir gönderimdir ve kredi yakar: Flow yavaş tepki verdiğinde kısa
+// bir pencere, gitmiş bir prompt'u "gitmedi" sanıp ikinci kez göndertir.
+const SEND_CONFIRM_MS = 20000;
+
+// Yazılmış prompt'u gönderir. Sıra Auto Flow 3.4.8'inki: önce güvenilir Enter (birincil yol);
+// onay gelmezse gönder butonuna güvenilir basış. En çok bu İKİ deneme yapılır ve her birinden
+// önce "zaten gitti mi?" bakılır. Güvenilir girdi bir kez gönderildiyse eski sentetik yola
+// (kendi tıklaması + fiberClick = üçüncü bir gerçek gönderim) ASLA düşülmez: doğrulanamayan
+// gönderim false döner ve dış döngünün eskiden beri süren yeniden deneme kuralı işler.
+// Eski (sentetik) gönderim yolu: tık Flow'a ulaşmış olabilir, onaylanmasa bile. Her deneme
+// sayılır → sonraki deneme boşluğu ve tavanı bekler, art arda onaysız denemeler koşuyu duraklatır.
+async function sendLegacyCounted(tabId) {
+  const ok = await runFuncResult(tabId, clickSendOnFlow);
+  await paceNote(paceCount(), 'send');
+  return ok;
+}
+
+async function sendPromptTrusted(tabId) {
+  if (!(await cdpAttach(tabId))) return await sendLegacyCounted(tabId);
+
+  // Önceki üretim sürüyorsa bekle (≤150 sn): gönder butonu pasif YA DA durdur butonu
+  // görünür (yeni arayüzde gönderin yerini durdur alabilir; Auto Flow da bir sonraki
+  // prompt'tan önce onun kalkmasını bekliyor). İkisi de yoksa beklemeden geç.
+  const stillBusy = q => !!q && ((q.button && !q.button.enabled) || q.stop);
+  let p = await probeComposer(tabId, 'probe');
+  for (let i = 0; i < 100 && stillBusy(p); i++) {
+    if (!running()) return false;
+    await pageSleep(tabId, 1500);
+    p = await probeComposer(tabId, 'probe');
+  }
+  if (!p || !p.editor) return await sendLegacyCounted(tabId);
+  const base = { text: normTxt(p.editor.text), busy: p.busy || 0,
+                 btnOn: !!(p.button && p.button.enabled), stop: !!p.stop };
+
+  let dispatched = false;   // güvenilir bir gönderim girdisi GERÇEKTEN gitti mi?
+  const f = await probeComposer(tabId, 'focusEnd');
+  if (f && f.editor && f.editor.focused && await cdpEnter(tabId)) {
+    dispatched = true;
+    await paceNote(paceCount(), 'send');   // gönderildiği AN sayılır; onay beklenmez
+    const s = await confirmSent(tabId, base, SEND_CONFIRM_MS);
+    if (s) { console.log('[FoX][CDP] gönderildi: Enter | sinyal:', s); return true; }
+  }
+
+  p = await probeComposer(tabId, 'probe');
+  if (sentSignal(p, base)) return true;                     // geç gelen onay
+  // İkinci gerçek girdi de bir istektir: tavanda yeri yoksa basılmaz (dış döngü kapıdan geçip yeniden dener).
+  if (dispatched && paceRoomMs(paceCount()) > 0) return false;
+  if (p && p.button && p.button.enabled && await cdpPress(tabId, p.button, 'focusButton')) {
+    dispatched = true;
+    await paceNote(paceCount(), 'send');   // gönderildiği AN sayılır; onay beklenmez
+    const s = await confirmSent(tabId, base, SEND_CONFIRM_MS);
+    if (s) { console.log('[FoX][CDP] gönderildi: buton "' + p.button.label + '" | sinyal:', s); return true; }
+  }
+
+  await logComposerDiag(tabId, 'send not confirmed');
+  if (sentSignal(await probeComposer(tabId, 'probe'), base)) return true;
+  if (dispatched) return false;       // gerçek girdi gitti ama tutmadı → üçüncü gönderim YOK
+  return await sendLegacyCounted(tabId);  // hiç güvenilir girdi gönderilemediyse eski yol
+}
+
+// Ajan modunu güvenilir tıklamayla kapatır (Auto Flow da otomasyondan önce kapatıyor).
+// Eski ensureNormalModeOnFlow ardından yine çalışır; zaten normal moddaysa bir şey yapmaz.
+// Sağ üstteki kapatma butonu tahmine dayalı olduğundan EN ÇOK BİR KEZ tıklanır.
+async function ensureAgentOffTrusted(tabId) {
+  if (!(await cdpAttach(tabId))) return;
+  let panelTried = false;
+  for (let i = 0; i < 6; i++) {
+    const p = await probeComposer(tabId, 'probe');
+    if (!p) return;
+    if (p.agent) {
+      if (p.agent.pressed !== 'true') {
+        if (i > 0) logEvent('diag', 'Agent mode switched off (trusted click)');
+        return;
+      }
+      console.log('[FoX][ajan] pil açık → güvenilir basış');
+      if (!(await cdpPress(tabId, p.agent, 'focusAgent'))) break;
+    } else if (p.agentClose && !panelTried) {
+      panelTried = true;
+      console.log('[FoX][ajan] ajan paneli açık → kapatılıyor (güvenilir basış)');
+      await cdpPress(tabId, p.agentClose, 'focusAgentClose');
+    } else {
+      return; // ne pil ne panel: normal mod ya da tanınmayan arayüz (teşhis gönderimde yazılır)
+    }
+    await pageSleep(tabId, 1200);
+  }
+  await logComposerDiag(tabId, 'agent mode still on');
+}
+
 // ── Prompt metnini yazar ama GÖNDERMEZ — MAIN world, self-contained ────
+// (Artık yedek: önce stagePromptTrusted güvenilir girdiyle dener.)
 async function stagePromptToFlow(promptText) {
   const wait = ms => (window.__afWait ? window.__afWait(ms) : new Promise(r => setTimeout(r, ms))); // arka plan sekmede kısılmayan bekleme
 
@@ -4890,7 +6845,7 @@ async function stagePromptToFlow(promptText) {
            parseFloat(s.opacity) > 0;
   }
   function getContent(el) {
-    return (el.isContentEditable ? el.textContent : el.value).trim();
+    return (((el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? el.value : el.textContent) || '').trim();
   }
   function hasText(el, text) {
     const c = getContent(el);
@@ -4955,7 +6910,7 @@ async function stagePromptToFlow(promptText) {
       return pool2[0];
     }
     // Prompt kutusunu (en alttaki görünür contenteditable/textarea) bul → kompozitör çapası.
-    const inputs = [...document.querySelectorAll('[contenteditable="true"], textarea')].filter(isVis);
+    const inputs = [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')].filter(isVis);
     inputs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
     const box = inputs[0] ? inputs[0].getBoundingClientRect() : null;
     if (box) {
@@ -4977,8 +6932,10 @@ async function stagePromptToFlow(promptText) {
 
   // 1. Editör hazır olana kadar bekle (max 3dk)
   let editorReady = false;
+  // Yeni arayüzde gönder butonu tanınmayabilir → görünür bir editör de "hazır" sayılır.
+  const editorOnScreen = () => [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')].some(isVis);
   for (let i = 0; i < 90; i++) {
-    if (findGenerateBtn()) { editorReady = true; break; }
+    if (findGenerateBtn() || editorOnScreen()) { editorReady = true; break; }
     await wait(2000);
   }
   if (!editorReady) return { success: false, error: 'Editor not ready after 3min' };
@@ -4986,10 +6943,8 @@ async function stagePromptToFlow(promptText) {
 
   // 2. Outer input
   const findOuter = () => {
-    const cands = [
-      ...document.querySelectorAll('[contenteditable="true"]'),
-      ...document.querySelectorAll('textarea')
-    ].filter(el => isVis(el) && !el.closest('[aria-hidden="true"]'));
+    const cands = [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')]
+      .filter(el => isVis(el) && !el.closest('[aria-hidden="true"]'));
     if (!cands.length) return null;
     cands.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
     return cands[0];
@@ -4999,7 +6954,7 @@ async function stagePromptToFlow(promptText) {
   if (!outer) return { success: false, error: 'Input not found' };
 
   // 3. İç editör
-  const innerSel = outer.querySelector('.ProseMirror, [data-lexical-editor="true"], [contenteditable="true"]');
+  const innerSel = outer.querySelector('.ProseMirror, [data-lexical-editor="true"], [contenteditable]:not([contenteditable="false"])');
   const editor = (innerSel && innerSel !== outer) ? innerSel : outer;
 
   // 4. Focus
@@ -5141,7 +7096,7 @@ async function clickSendOnFlow() {
       return pool2[0];
     }
     // Prompt kutusunu (en alttaki görünür contenteditable/textarea) bul → kompozitör çapası.
-    const inputs = [...document.querySelectorAll('[contenteditable="true"], textarea')].filter(isVis);
+    const inputs = [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')].filter(isVis);
     inputs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
     const box = inputs[0] ? inputs[0].getBoundingClientRect() : null;
     if (box) {
@@ -5214,7 +7169,7 @@ async function clickSendOnFlow() {
 
   if (!sendBtn) {
     // Fallback: Enter
-    const ed = [...document.querySelectorAll('[contenteditable="true"]')]
+    const ed = [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')]
       .find(el => { const r = el.getBoundingClientRect(); return r.width > 100 && r.height > 0; });
     if (ed) {
       ed.dispatchEvent(new KeyboardEvent('keydown', {
@@ -5235,8 +7190,8 @@ async function clickSendOnFlow() {
   // (Flow sıradakini hemen kabul ediyor) → tek-sinyalli onay false-negative verip AYNI promptu
   // sonsuza dek yeniden yapıştırıyordu (#32 takılması). Üç sinyalden HERHANGİ biri = gönderildi:
   // (a) buton VAR ama pasif, (b) yeni "%/üretiliyor" göstergesi, (c) prompt kutusu boşaldı.
-  const editorFull = () => [...document.querySelectorAll('[contenteditable="true"], textarea')]
-    .some(el => ((el.isContentEditable ? el.textContent : el.value) || '').trim().length > 3);
+  const editorFull = () => [...document.querySelectorAll('[role="textbox"], [contenteditable]:not([contenteditable="false"]), textarea')]
+    .some(el => (((el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '').trim().length > 3);
   const genCount = () => [...document.querySelectorAll('div, span')]
     .filter(el => { const t = (el.textContent || '').trim(); return /^\d{1,3}\s*%$/.test(t) && !el.querySelector('*'); }).length;
   const baseGen     = genCount();
@@ -5293,13 +7248,16 @@ async function clickSendOnFlow() {
 //     empty slot so the regenerated image lands on its own number,
 // and loops until nothing is missing or the per-item attempt caps are used up.
 // Only then does complete() run — which is what stops the clock.
-const REGEN_MAX     = 3;   // aynı prompt en fazla kaç kez YENİDEN ÜRETİLİR
+const REGEN_MAX     = 2;   // aynı prompt en fazla kaç kez YENİDEN ÜRETİLİR (sonra panelde kopyalanacak listeye girer)
 const REDL_MAX      = 3;   // aynı dosya en fazla kaç kez YENİDEN İNDİRİLİR
 const REPAIR_ROUNDS = 8;   // onarım turu üst sınırı (her tur: sus → doğrula → onar)
 
-// Kararlı medya kimliği (?name=…) — indirme pipeline'ındaki stableId ile AYNI kural.
+// Kararlı medya kimliği — indirme pipeline'ındaki stableId ile AYNI kural. Eski Flow adresleri
+// kimliği ?name=… olarak taşıyordu; yeni Flow (flow-content.google/image/<kimlik>?Expires=…&Signature=…)
+// onu yolda taşıyor ve imzayı zaman zaman yeniliyor → tam adres AYNI görsel için değişebilir.
 function mediaId(u) {
-  const m = (u || '').match(/[?&]name=([^&]+)/);
+  if (/^F\|/.test(u || '')) return u;   // başarısız kartın anahtarı (F|önceki görsel|n) bütün kalır
+  const m = (u || '').match(/(?:[?&]name=|\/(?:image|video)\/)([^&?\/#]+)/);
   return m ? m[1] : (u || '');
 }
 
@@ -5391,14 +7349,46 @@ async function missingByGallery(tabId, expected) {
     const pi = map[mediaId(t.key)];
     if (typeof pi === 'number') { per[pi] = (per[pi] || 0) + 1; mapped++; }
   }
-  if (!mapped) {
-    tiles.forEach((t, i) => {
-      if (t.state !== 'complete') return;
-      const p = Math.floor(i / cnt);
-      per[p] = (per[p] || 0) + 1;
-    });
+  if (mapped) return expected.filter(e => (per[e.p] || 0) < e.s + 1);
+
+  // EŞLEME YOK → hangi görselin hangi prompta ait olduğu yalnız galeri SIRASINDAN tahmin edilir.
+  // Bu tahmin ancak iki koşulda güvenilir; değilse FoX tahminle prompt (kredi) harcamaz:
+  //  1) Henüz hiçbir prompt yeniden gönderilmedi. Yeniden üretilen görsel galerinin SONUNA düşer,
+  //     sıra artık prompt sırası değildir. (Eskiden her turda aynı yanlış promptlar 3'er kez
+  //     yeniden gönderiliyordu.)
+  //  2) Galerinin tamamı okunabildi. Uzun galeride Flow ekran dışını çizmez; eksik okuma
+  //     "bunlar üretilmedi" sanılırdı.
+  if (Object.keys(state.regenTried || {}).length) {
+    repairNote = 'Refused prompts were sent once more. Without auto-download FoX cannot tell which new image ' +
+                 'belongs to which prompt, so it does not re-send again — check the Flow gallery for the rest.';
+    return null;
   }
-  return expected.filter(e => (per[e.p] || 0) < e.s + 1);
+  const skipped = state.skippedPrompts || {};
+  const runExp  = expected.filter(e => !skipped[e.p]);          // atlanan promptun galeride tile'ı yoktur
+  if (tiles.length < runExp.length) {
+    repairNote = 'FoX could only see ' + tiles.length + ' of the ' + runExp.length + ' images in the Flow gallery, ' +
+                 'so it did not re-send anything on a guess. Check the gallery for refused prompts ' +
+                 '(with auto-download on, FoX knows every image and can repair them itself).';
+    return null;
+  }
+  // Bu koşunun çıktıları galerinin EN YENİ ucundadır; projede önceden duran görseller dışarıda kalır.
+  const run = tiles.slice(tiles.length - runExp.length);
+  return runExp.filter((e, i) => run[i].state !== 'complete')
+    .concat(expected.filter(e => skipped[e.p]));
+}
+let repairNote = '';   // onarım tahmine dayanamadığında Logs'a yazılacak açıklama (missingByGallery doldurur)
+
+// Oto indirme kapalıyken doğrulama galeriyi TEK taramayla okur: %33 yakınlaştırmada Flow çok daha
+// fazla görseli birden çizer (oto indirmenin sıra güvencesiyle aynı). Yalnız biz zorladıysak geri alınır.
+async function zoomOutForCheck() {
+  if (state.autoDownload || state.zoomForced || !state.tabId) return false;
+  let pz = 1;
+  try { pz = await chrome.tabs.getZoom(state.tabId); } catch (_) {}
+  state.prevZoom = (pz && pz > 0.5) ? pz : 1;
+  state.zoomForced = true;
+  await setAutoZoom(state.tabId, 0.33);
+  await pageSleep(state.tabId, 2500);   // galeri yeni boyuta göre yeniden çizilsin
+  return true;
 }
 
 // Üretim ve indirme SUSANA kadar bekle: ekranda 'üretiliyor'/geçici uyarı tile'ı yok,
@@ -5407,10 +7397,14 @@ async function missingByGallery(tabId, expected) {
 // sanmaz (yoksa deneme hakları boşa yanardı). maxMs dolarsa yine devam eder — hiçbir
 // koşu sonsuza kadar beklemez.
 async function waitForQuiet(tabId, maxMs) {
-  const t0 = Date.now();
+  let t0 = Date.now();
   let last = '', stable = 0, ticks = 0;
   while (Date.now() - t0 < maxMs) {
     if (!running()) return false;
+    // İndirme hattı saatlik sınır / soğuma yüzünden BEKLETİLİYORSA bu sessizlik değildir ve süre
+    // sınırına sayılmaz. Yoksa henüz indirilmesine izin verilmemiş dosyalar "eksik" sanılır,
+    // yeniden indirme hakları boşa harcanır ve koşu eksikle biterdi.
+    if (paceDlHoldUntil > Date.now()) { t0 = Date.now(); stable = 0; await sleep(4000); continue; }
     const tiles = await collectTilesNow(tabId);
     const busyGen = tiles.some(t => t.state === 'generating' ||
                                     (t.state === 'failed' && t.failKind === 'throttle'));
@@ -5448,6 +7442,7 @@ async function waitForQuiet(tabId, maxMs) {
 async function regenPrompt(tabId, idx, framesMode) {
   const prompt = (state.prompts || [])[idx];
   if (!prompt) return false;
+  if (!(await sendGate(tabId))) return false;   // onarım da aynı kapıdan geçer: tempo, görünürlük, uyarı, indirmeler
   state.currentPrompt = prompt;
   broadcast();
   try {
@@ -5463,12 +7458,13 @@ async function regenPrompt(tabId, idx, framesMode) {
       }
     }
     if (!running()) return false;
+    await ensureAspect(tabId, idx);   // yeniden üretilen görsel de kendi boyutunda olsun
     await pageSleep(tabId, 1000);
-    const pasted = await withUi(() => runFuncResult(tabId, stagePromptToFlow, [prompt]));
+    const pasted = await withUi(() => stagePromptTrusted(tabId, prompt));
     if (!pasted) return false;
     await pageSleep(tabId, 1200);
     if (!running()) return false;
-    const sent = await withUi(() => runFuncResult(tabId, clickSendOnFlow));
+    const sent = await withUi(() => sendSpaced(tabId));
     if (!sent) return false;
     if (!state.promptSentAt) state.promptSentAt = {};
     state.promptSentAt[idx] = Date.now();
@@ -5487,6 +7483,11 @@ async function regenPrompt(tabId, idx, framesMode) {
 // Onarım fazı: her tur "sus → doğrula → eksikleri onar". Eksik kalmayınca (ya da deneme
 // hakları bitince) çıkar; çağıran complete() ile koşuyu KAPATIR (saat orada durur).
 async function verifyAndRepair(tabId, framesMode) {
+  const zoomed = await zoomOutForCheck();
+  try { await verifyAndRepairInner(tabId, framesMode); }
+  finally { if (zoomed) await restoreZoomIfForced(); }
+}
+async function verifyAndRepairInner(tabId, framesMode) {
   if (!Array.isArray(state.prompts) || !state.prompts.length) return;
   if (!state.regenTried)      state.regenTried      = {};
   if (!state.redlTried)       state.redlTried       = {};
@@ -5501,6 +7502,7 @@ async function verifyAndRepair(tabId, framesMode) {
 
   const wantDl = !!state.autoDownload;
   let quietMs = 20 * 60000;   // ilk tur: son üretimler + kuyruktaki indirmeler bitsin
+  let finalMissing = null;     // son doğrulamada hâlâ eksik olanlar (null = bilinmiyor)
   for (let round = 1; round <= REPAIR_ROUNDS; round++) {
     if (!running()) break;
     // Kullanıcı "Oto indirmeyi durdur" dediyse onarım da biter: indirmeyi kendisi
@@ -5515,6 +7517,8 @@ async function verifyAndRepair(tabId, framesMode) {
     const missing = state.autoDownload
       ? await missingByDisk(expected)
       : await missingByGallery(tabId, expected);
+    if (missing === null) { logEvent('done', repairNote); finalMissing = null; break; }   // tahminle prompt yeniden gönderilmez
+    finalMissing = missing;
     state.repairMissing = missing.length;
     state.repairTotal   = expected.length;
     await persist(); broadcast();
@@ -5605,6 +7609,29 @@ async function verifyAndRepair(tabId, framesMode) {
       }
     }
 
+    // KART EKSİKSE TAHMİNLE YENİDEN ÜRETİM YOK (2026-10-22 koşusu): oto indirmede numara = kartın
+    // galeri sırası (başarısız kart da numarasını tüketir). FoX bu koşu için beklenenden AZ kart
+    // gördüyse (kartı hiç görülmeyen promptlar), sonraki görseller öne kaymış ve "eksik" diye
+    // görünen numaralar yalnızca SONDAKİLERDİR — gerçekten eksik olanlar değil. O promptları
+    // yeniden göndermek kredi harcar ve kopya üretir (2.12–2.15 iki kez üretildi, 9:16'lar hiç).
+    // Üretim yanıtı eşlemesi (promptMediaMap) varsa numara kesindir → bu kural devreye girmez.
+    // Yalnız eksikler TAM SONDAKİ numaralarsa: ortadaki boşluk, görülen başarısız kartın kendi
+    // numarasını tüketmesiyle bilinir (güvenilir) — kayma hep sondaki numaraları "eksik" bırakır.
+    if (regen.size && wantDl && !mapKnown) {
+      const cards = new Set([...Object.keys(state.dlNumMap || {}).map(k => 'k:' + k),
+                             ...Object.keys(state.dlFailedKeys || {})]).size;
+      const runExp = expected.filter(e => !(state.skippedPrompts || {})[e.p]).length;
+      const lastSlots = new Set(expected.slice(-missing.length).map(e => e.slot));
+      const onlyTail = missing.every(m => lastSlots.has(m.slot));
+      if (cards < runExp && onlyTail) {
+        regen.clear();
+        logEvent('failed', 'FoX saw only ' + cards + ' image cards for ' + runExp + ' expected images, so the file ' +
+          'numbers after a missing card may have moved up and FoX cannot tell which prompts are really missing. ' +
+          'Nothing was sent again on a guess (no credits spent) — check Flow for prompts without an image.');
+        if (!acted) { finalMissing = null; break; }
+      }
+    }
+
     if (regen.size) {
       // ŞU AN bilinen medya kimlikleri: rezerve slotlar yalnız bundan SONRA doğan
       // (gerçekten yeni) medyaya verilir → eski bir tile yanlışlıkla slotu kapmaz.
@@ -5640,6 +7667,16 @@ async function verifyAndRepair(tabId, framesMode) {
     quietMs = regenerated ? 15 * 60000 : 6 * 60000;
     await sleep(5000);
   }
+  // Bitişte hâlâ GÖRSELİ OLMAYAN promptlar (yalnız inmemiş olanlar değil): panel bunları, prompt
+  // listesine yapıştırılabilir biçimde ("1.1 || metin") kopyalanacak bir kutuda gösterir.
+  const notMade = [...new Set((finalMissing || [])
+    .filter(m => !(state.autoDownload && sidForSlot(m.slot))).map(m => m.p))].sort((a, b) => a - b);
+  state.failedPrompts = notMade;
+  if (notMade.length) {
+    logEvent('failed', notMade.length + ' prompt(s) could not be generated after ' + REGEN_MAX + ' tries: ' +
+      notMade.slice(0, 20).map(p => '#' + ((state.promptLabels && state.promptLabels[p]) || (p + 1))).join(', ') +
+      (notMade.length > 20 ? ' …' : '') + ' — copy them from the box under PROGRESS, change the wording and run them again');
+  }
   state.phase = '';
   state.repairMissing = 0;
   await persist(); broadcast();
@@ -5652,7 +7689,10 @@ async function complete() {
   // panel "Tamamlandı" der. (Eskiden son prompt GÖNDERİLİNCE çağrılıyordu: üretim
   // ve indirme sürerken koşu "bitti" görünüyordu.)
   state.status = 'completed';
+  state.paceWait = null; state.pauseReason = '';
+  syncKeepAwake();
   state.finishedAt = Date.now();   // freeze the elapsed readout
+  await cdpDetach(state.tabId);    // "hata ayıklanıyor" çubuğu kalksın
   state.phase = '';
   await persist(); broadcast();
   const total = expectedOutputs().length;
@@ -5729,6 +7769,58 @@ async function galleryPoll() {
 }
 
 // ── Toplu indirme (oto-indirme kapalıyken "Tümünü İndir") ──
+// "Yeniden üret" (panel): koşu sonunda üretilemeyen promptlar, kullanıcı metnini düzelttikten sonra
+// AYNI projede yeniden üretilir. Koşunun kendi doğrulama/onarım akışı kullanılır: eksik dosyalar
+// diskten bulunur, düzeltilmiş metinle yeniden gönderilir (en çok REGEN_MAX kez) ve yeni görsel
+// rezerve numarayla — prompt'un KENDİ adıyla — aynı klasöre iner. Hâlâ olmayanlar yine listeye girer.
+// Oto indirme kapalı koşularda kabul edilmez: yeni görselin hangi prompta ait olduğu bilinemezdi.
+async function handleRetryFailed(msg) {
+  await initReady;
+  if (state.status === 'running' || state.status === 'paused' || loopActive) return { success: false, error: 'busy' };
+  if (state.status !== 'completed' || !Array.isArray(state.prompts)) return { success: false, error: 'not_finished' };
+  if (!state.autoDownload) return { success: false, error: 'no_autodownload' };
+  const failed = new Set(state.failedPrompts || []);
+  const items = Array.isArray(msg && msg.items) ? msg.items : [];
+  const fixed = [];
+  for (const it of items) {
+    const idx  = it && Number.isInteger(it.idx) ? it.idx : -1;
+    const text = (it && typeof it.text === 'string') ? it.text.trim() : '';
+    if (!failed.has(idx) || !text || text.length > 4000 || fixed.some(f => f.idx === idx)) return { success: false, error: 'bad_item' };
+    fixed.push({ idx, text });
+  }
+  if (!fixed.length) return { success: false, error: 'bad_item' };
+  const tabId = (msg && msg.tabId) || state.tabId;
+  let tab = null;
+  try { tab = await chrome.tabs.get(tabId); } catch (_) {}
+  if (!tab || projectKey(tab.url || '') !== projectKey(state.genUrl || '')) return { success: false, error: 'other_project' };
+
+  // Yeni metin; etiket (dosya adı) aynı kalır. Bu promptların deneme hakları baştan başlar.
+  state.prompts = state.prompts.map((p, i) => { const f = fixed.find(x => x.idx === i); return f ? f.text : p; });
+  if (!state.regenTried) state.regenTried = {};
+  for (const f of fixed) delete state.regenTried[f.idx];
+  state.failedPrompts = [];
+  state.tabId = tabId;
+  state.status = 'running';
+  state.startedAt = Date.now(); state.finishedAt = null; state.pausedMs = 0; state.pausedAt = null;
+  state.pauseReason = ''; state.paceWait = null;
+  dlBacklog = { open: 0, sent: sentOutputs, at: 0 }; dlBaseKeys = null; runSentBase = sentOutputs;
+  logEvent('start', 'Generating ' + fixed.length + ' fixed prompt(s) again: ' +
+    fixed.map(f => '#' + ((state.promptLabels && state.promptLabels[f.idx]) || (f.idx + 1))).join(', ') + ' | ' + AF_BUILD);
+  syncKeepAwake();
+  await setTabAutoDiscard(tabId, false);
+  if (!state.zoomForced) {      // oto indirmenin sıra güvencesi (bkz. handleStart)
+    let pz = 1;
+    try { pz = await chrome.tabs.getZoom(tabId); } catch (_) {}
+    state.prevZoom = (pz && pz > 0.5) ? pz : 1;
+    state.zoomForced = true;
+    await setAutoZoom(tabId, 0.33);
+  }
+  await persist(); broadcast();
+  runAutomation();              // bütün promptlar zaten gönderilmiş → doğrudan doğrulama + onarım
+  downloadPipeline();
+  return { success: true };
+}
+
 async function handleDownloadAll(msg) {
   await initReady; // state depodan yüklenene kadar bekle (soğuk başlangıç yarışı engellenir)
   console.log('[FoX][DL] handleDownloadAll | dlLoopActive=' + dlLoopActive +
@@ -5755,12 +7847,18 @@ async function handleDownloadAll(msg) {
     dlLoopActive = false;  // manuel pipeline başlayabilsin
     dlCancel = false;
   }
+  // Son indirme klasörünün kimliği — yeni ayarlar uygulanmadan ÖNCE okunur. 1.9.0 öncesinden
+  // kalan durumda kayıt yoktur: son klasör, üretim projesi ve son kullanılan kalite esas alınır.
+  const prevFolder = state.dlFolderInfo || (state.dlFolder
+    ? { folder: state.dlFolder, project: projectKey(state.genUrl || ''), img: state.dlQualityImg, vid: state.dlQualityVid }
+    : null);
   // "Sonradan indir" butonundan gelen güncel sekme/kalite/üretim ayarlarını uygula.
   // (Eski Logs-sekmesi butonu msg göndermez → mevcut state korunur — geriye uyumlu.)
   if (msg) {
     if (msg.tabId)        state.tabId        = msg.tabId;
     if (msg.dlQualityImg) state.dlQualityImg = msg.dlQualityImg;
     if (msg.dlQualityVid) state.dlQualityVid = msg.dlQualityVid;
+    if (msg.pace === 'off' || PACE_PROFILES[msg.pace]) state.pace = msg.pace; // 2K/4K toplu indirme de tavana uyar
     if (msg.genSettings)  state.genSettings  = msg.genSettings; // count → b/c/d numaralandırma
     if (typeof msg.videoOnly === 'boolean') state.videoOnly = msg.videoOnly; // VİDEO indirmede referans görselleri atla
     // NUMARALANDIRMA KARARI: indirme yapılan proje, ÜRETİM yapılan proje ile AYNI mı?
@@ -5772,6 +7870,11 @@ async function handleDownloadAll(msg) {
     console.log('[FoX][DL] numaralandırma:', sameProject ? 'üretim projesine göre (b/c/d)' : 'düz sıralı (farklı/bilinmeyen proje)');
   }
   if (!state.tabId) { console.log('[FoX][DL] → no_tab'); return { success: false, error: 'no_tab' }; }
+  // KALDIĞI YERDEN: aynı proje + aynı kalite → son klasör yeniden kullanılır, içindekiler atlanır.
+  bulkProject = projectKey((msg && msg.flowUrl) || state.genUrl || '');
+  bulkResumeFolder = (prevFolder && prevFolder.folder && bulkProject && prevFolder.project === bulkProject &&
+                      prevFolder.img === state.dlQualityImg && (!state.videoOnly || prevFolder.vid === state.dlQualityVid))
+    ? prevFolder.folder : null;
   console.log('[FoX][DL] → manuel pipeline başlatılıyor');
   downloadPipeline(true); // manual mod: status'tan bağımsız, en eskiden başlayıp sırayla indirir
   return { success: true };
@@ -5792,8 +7895,18 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
       state = s.automationState;
       // running veya paused → idle. Kullanıcı her zaman manuel başlatmalı.
       if (state.status === 'running' || state.status === 'paused') {
+        // Uzun koşularda bunun görülme olasılığı artar; kullanıcı en azından NEREDE kesildiğini bilsin.
+        const sentN = state.currentIndex || 0, allN = (state.prompts || []).length;
+        if (sentN < allN) {
+          if (!Array.isArray(state.logs)) state.logs = [];
+          state.logs.push({ t: Date.now(), kind: 'error', msg: 'The run was cut off after prompt ' + sentN + ' of ' + allN +
+            ' (the browser or the extension restarted). Nothing was sent after that. To go on, start a new run with the prompts from ' + (sentN + 1) + ' on.' });
+        }
         state.status = 'idle';
+        state.paceWait = null; state.pauseReason = '';
       }
+      state.dlWait = null;
+      keepAwake(false);   // koşu yok → ekranı açık tutma isteği de kalmasın
       // SW yeniden başladıysa (reload) çalışan indirme döngüsü ölmüştür; kalıcıda
       // bulkDownloading 'true' takılı kalmış olabilir → zombi "Durdur"u temizle.
       // (Manuel indirme handleDownloadAll içinde initReady'yi BEKLEDİĞİNDEN bu sıfırlama

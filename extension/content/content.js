@@ -18,6 +18,24 @@
     if (msg.action === 'ping') { sendResponse({ alive: true }); }
   });
 
+  // ── Güvenilir tıklama köprüsü ─────────────────────────────────────────
+  // Sayfaya enjekte edilen fonksiyonlar (MAIN world) chrome.* API'sine erişemez. Bir öğeye
+  // GERÇEK (isTrusted) tıklama gerektiğinde öğeyi data-fox-t ile işaretleyip buraya
+  // postMessage atarlar; biz arka plana iletiriz, arka plan chrome.debugger ile o öğeye
+  // tıklar ve sonucu geri yollarız. Eklenti yeniden yüklendiyse bu kopya yetim kalır
+  // (chrome.runtime.id yok) → sessiz kalır, sayfa zaman aşımında eski sentetik yola düşer.
+  document.documentElement.setAttribute('data-fox-bridge', '1');
+  window.addEventListener('message', ev => {
+    const d = ev.data;
+    if (ev.source !== window || !d || typeof d.__foxTrusted !== 'string') return;
+    if (!chrome.runtime || !chrome.runtime.id) return;
+    const reply = ok => window.postMessage({ __foxDone: d.__foxTrusted, ok: !!ok }, '*');
+    try {
+      chrome.runtime.sendMessage({ action: 'foxTrustedClick', id: d.__foxTrusted, count: d.count === 2 ? 2 : 1 },
+        r => { void chrome.runtime.lastError; reply(r && r.ok); });
+    } catch (_) { reply(false); }
+  });
+
   // ── Main ──────────────────────────────────────────────
   async function submitPrompt(text) {
     // 1. Find the prompt textarea/input

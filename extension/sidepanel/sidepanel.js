@@ -4,7 +4,8 @@
 // ── State ──────────────────────────────────────────────
 let todayUsage    = 0;   // generations produced today (shown as a stat only)
 let autoState     = null;
-let promptLabels  = [];     // per-prompt download names taken from "1.1 || ..." lines
+let promptLabels  = [];
+let promptAspects = [];     // per-prompt size codes from "1.2 [9:16] || ..." lines ('' = SETUP size)     // per-prompt download names taken from "1.1 || ..." lines
 // Duraklat/Devam tıklandığında kullanıcının NİYETİ: buton arka ucun yanıtını beklemeden
 // hemen bu duruma göre çizilir. Arka uç istenen duruma geçince (ya da 12 sn sonra) düşer.
 let pauseIntent   = null;   // { status: 'paused'|'running', until: ms }
@@ -14,6 +15,7 @@ let pauseIntent   = null;   // { status: 'paused'|'running', until: ms }
 const INTERVAL_SPREAD = 10;
 window.FOX_INTERVAL_SPREAD = INTERVAL_SPREAD;   // folds.js özeti aynı aralığı yazsın
 let selectedSecs  = 5;
+let selectedPace  = 'steady';   // 'steady' | 'careful' | 'off' (Hızlı) — bkz. setPace()
 let flowTab       = null;
 let panelWinId    = null;
 
@@ -42,10 +44,10 @@ let bulkDownloading = false; // "Sonradan indir" (manuel) şu an çalışıyor m
 // bu liste elle güncellenir. Oran kodları Flow'un radix id sonekleridir.
 const GEN_OPTIONS = {
   IMAGE: {
-    models: [
-      { name: 'Nano Banana Pro' },
-      { name: 'Nano Banana 2', selected: true },
-      { name: 'Nano Banana 2 Lite' }
+    models: [   // Flow's image models as of 2026-10 (Nano Banana 2 became 2.1)
+      { name: 'Nano Banana 2.1', selected: true },
+      { name: 'Nano Banana 2 Lite' },
+      { name: 'Nano Banana Pro' }
     ],
     aspects: [
       { code: 'LANDSCAPE',     label: '16:9', selected: true },
@@ -128,6 +130,9 @@ function applyI18n() {
   renderConn();
   renderTodayStat();
   if (typeof setIntervalSecs === 'function') setIntervalSecs(selectedSecs); // "rastgele 5-15 sn" ipucu
+  if (typeof renderPaceDesc === 'function') renderPaceDesc();               // tempo açıklaması + süre tahmini
+  if (typeof renderPaceWait === 'function') renderPaceWait(clockState);     // durum satırı da dile uysun
+  if (typeof renderDlWait === 'function') renderDlWait(autoState);
   if (typeof updateRefMeta === 'function') updateRefMeta();
   if (typeof updateMapSummary === 'function') updateMapSummary();
   if (typeof updateI2vMeta === 'function') updateI2vMeta();
@@ -175,10 +180,10 @@ async function setLang(lang) {
 
 // ── Boot ───────────────────────────────────────────────
 async function boot() {
-  console.log('[FoX][LIB] boot başladı — build:pause-instant-v122');
+  console.log('[FoX][LIB] boot başladı — build:human-pace-v125');
   const s = await chrome.storage.local.get([
     'todayUsage', 'usageDate', 'automationState', 'uiLang',
-    'afRefMode', 'afSharedRefs', 'afLibrary', 'afPromptMap', 'afActiveTab', 'afPromptDraft',
+    'afRefMode', 'afSharedRefs', 'afLibrary', 'afPromptMap', 'afActiveTab', 'afPromptDraft', 'afPace', 'foxPace',
     'afI2vItems', 'afI2vSort', 'afI2vPrompts', 'afI2vModel', 'afI2vDuration', 'afI2vCount', 'afI2vAspect',
     'afI2vUse', 'afI2vPair'
   ]);
@@ -189,6 +194,17 @@ async function boot() {
   // GÖRSELLER artık IndexedDB'de (kota sorunu yok → kalıcı). Eski sürümden kalan
   // storage.local görselleri ilk açılışta IDB'ye TAŞINIR (migrasyon).
   if (s.afRefMode === 'map' || s.afRefMode === 'shared') refMode = s.afRefMode;
+  {
+    // Tempo seçimi: süren bir koşu varsa ONUN temposu (motor değiştirmiş olabilir), yoksa kayıtlı seçim.
+    const as = s.automationState;
+    const live = as && (as.status === 'running' || as.status === 'paused');
+    // Hesabın yavaşlama durumu motorun kendi kaydında durur (foxPace); değiştikçe açıklama da değişir.
+    setPaceMem(s.foxPace);
+    if (chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.foxPace) setPaceMem(ch.foxPace.newValue); });
+    }
+    setPace((live && as.pace) || s.afPace || 'steady');
+  }
   if (s.afPromptMap && typeof s.afPromptMap === 'object') promptMap = s.afPromptMap;
   try {
     let lib = await idbGet('afLibrary');
@@ -369,8 +385,80 @@ function applyStartGate() {
 }
 
 // ── Dynamic state rendering ────────────────────────────
+// Koşu sonunda hâlâ üretilemeyen promptlar → kopyalanacak kutu. Satır biçimi prompt listesininki
+// ("1.1 || metin"): kopyala, yeniden yaz, prompt kutusuna yapıştır. Metin textContent/value ile yazılır.
+function failedPromptsText(st) {
+  return (st.failedPrompts || []).filter(i => st.prompts && st.prompts[i] != null).map(i => {
+    const label = (st.promptLabels && st.promptLabels[i]) || '';
+    return label ? label + ' ' + LABEL_SEP + ' ' + st.prompts[i] : st.prompts[i];
+  }).join('\n');
+}
+// Kutudaki düzeltmeler, liste değişmedikçe sonraki durum yayınlarıyla EZİLMEZ.
+let failedKey = '', failedEdited = false;
+function renderFailed(st) {
+  const box = document.getElementById('failed-box');
+  if (!box) return;
+  const text = (st && st.status === 'completed') ? failedPromptsText(st) : '';
+  box.style.display = text ? 'flex' : 'none';
+  if (!text) { failedKey = ''; failedEdited = false; return; }
+  const n = text.split('\n').length;
+  document.getElementById('failed-title').textContent = t('failed_title').replace('{n}', n);
+  // "Yeniden üret" yalnız oto indirmeli koşuda: yeni görsel ancak o zaman kendi adıyla kaydedilir.
+  document.getElementById('failed-regen').style.display = st.autoDownload ? '' : 'none';
+  const ta = document.getElementById('failed-text');
+  if (text !== failedKey) { failedKey = text; failedEdited = false; }
+  if (!failedEdited && ta.value !== text) ta.value = text;
+}
+// Düzeltilmiş satırları, adlarından (1.2 ||) ait oldukları prompta eşler; adsız koşuda sırayla.
+// Dönüş: [{ idx, text }] ya da eşlenemeyen satır varsa null.
+function failedItemsFromBox(st) {
+  const parsed = parsePrompts(document.getElementById('failed-text').value || '');
+  const failed = st.failedPrompts || [];
+  const labelOf = i => (st.promptLabels && st.promptLabels[i]) || '';
+  if (!parsed.texts.length) return null;
+  if (failed.some(i => !labelOf(i))) {
+    if (parsed.texts.length !== failed.length || parsed.labels.some(l => l)) return null;
+    return failed.map((idx, k) => ({ idx, text: parsed.texts[k] }));
+  }
+  const items = [];
+  for (let k = 0; k < parsed.texts.length; k++) {
+    const idx = failed.find(i => labelOf(i) === parsed.labels[k]);
+    if (idx === undefined || items.some(x => x.idx === idx)) return null;
+    items.push({ idx, text: parsed.texts[k] });
+  }
+  return items;
+}
+async function regenFailedPrompts() {
+  const st = autoState;
+  if (!st || st.status !== 'completed') return;
+  if (!flowTab) { showNotif(t('err_no_flow'), 'error'); return; }
+  const items = failedItemsFromBox(st);
+  if (!items) { showNotif(t('failed_err_match'), 'error'); return; }
+  const btn = document.getElementById('failed-regen');
+  btn.disabled = true;
+  try {
+    const r = await chrome.runtime.sendMessage({ action: 'retryFailed', tabId: flowTab.id, items });
+    if (r && r.success) { failedEdited = false; showNotif(t('failed_started'), 'success'); }
+    else showNotif(t(r && r.error === 'other_project' ? 'failed_err_project' : 'failed_err_match'), 'error');
+  } catch (_) { showNotif(t('failed_err_match'), 'error'); }
+  finally { btn.disabled = false; }
+}
+function copyFailedPrompts() {
+  const ta  = document.getElementById('failed-text');
+  const btn = document.getElementById('failed-copy');
+  const done = () => { btn.textContent = t('failed_copied'); setTimeout(() => { btn.textContent = t('failed_copy'); }, 1800); };
+  const fallback = () => { ta.select(); try { document.execCommand('copy'); done(); } catch (_) {} };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(done, fallback);
+    else fallback();
+  } catch (_) { fallback(); }
+}
+
 function renderDynamic(state) {
   autoState = state;
+  renderFailed(state);
+  if (state && (state.status === 'running' || state.status === 'paused') &&
+      state.pace && state.pace !== selectedPace) setPace(state.pace, { save: true });
 
   const dot      = document.getElementById('status-dot');
   const stText   = document.getElementById('status-text');
@@ -499,6 +587,17 @@ function runUnits(st) {
 // down is followed; falls back to the overall average while data is thin.
 // Returns 0 when there is not enough yet to say anything honest.
 function msPerUnit(st, elapsed, done) {
+  // İnsan temposunda beklemeler ve molalar PLANIN parçasıdır: "son 10 dosya" penceresi her
+  // moladan sonra sıçrar (17 sn → 1:24 → 17 sn). Koşunun tamamının ortalaması molaları da
+  // içerir ve sakin kalır; veri azken profilin ÖLÇÜLMÜŞ saatlik hızı kullanılır.
+  const prof = paceProfileOf(st.pace);
+  if (prof) {
+    const hi        = !!st.autoDownload && !!st.dlQualityImg && st.dlQualityImg !== '1k';
+    const perPrompt = Math.max(1, (st.genSettings && st.genSettings.count) || 1);
+    const nominal   = 3600000 / window.FOX_PACE.imagesPerHour(prof, perPrompt, hi, st.paceSlow || paceSlowNow()) *
+                      (st.autoDownload ? 1 : perPrompt);
+    return done >= 5 ? elapsed / done : nominal;
+  }
   const times = Array.isArray(st.dlTimes) ? st.dlTimes : [];
   if (times.length >= 3) {
     const w = times.slice(-10);
@@ -528,6 +627,7 @@ function renderClock() {
   const rlEl = document.getElementById('prog-rate-lbl');
   const etEl = document.getElementById('prog-eta');
   if (!elEl || !reEl || !raEl) return;
+  renderPaceWait(st);   // erken dönüşlerden ÖNCE: ilk promptlarda da bekleme satırı görünsün
 
   if (!st || !st.startedAt) {
     elEl.textContent = '0:00';
@@ -568,7 +668,13 @@ function renderClock() {
     return;
   }
 
-  const remain = per * left;
+  // Bitişi bilinen bir dinlenme (Flow'un uyarısından sonra) ya da FoX'un kendi duraklatmasının
+  // dinlenmesi tahmine EKLENİR; yoksa kart "00:40'a kadar bekleniyor" derken "22:58'de biter" derdi.
+  // (Boşluk, mola ve sınır beklemeleri görsel başına sürenin zaten içindedir.)
+  const w = st.paceWait;
+  const knownRest = (st.status === 'running' && w && (w.why === 'cooldown' || w.why === 'files')) ? w.until - Date.now()
+    : (st.status === 'paused' && st.pauseReason === 'throttle') ? (st.paceRestUntil || 0) - Date.now() : 0;
+  const remain = per * left + Math.max(0, knownRest);
   reEl.textContent = '~' + fmtClock(remain);
   if (etEl) {
     etEl.textContent = t('prog_finish_at')
@@ -886,7 +992,28 @@ function sanitizeLabel(s) {
 
 // Split one line into { label, text }, or { skip: true } for a label with no
 // prompt after it. An empty label means "number this one by position".
-function splitPromptLine(line) {
+// SIZE PER PROMPT: "1.2 [9:16] || prompt" (or "[9:16] prompt" without a name). The tag picks Flow's
+// image size for that prompt only; lines without one use the size chosen in SETUP. The same five
+// sizes as SETUP. The tag counts only in front of "||" (or at the very start), so "[9:16]" inside
+// the prompt text itself is left alone.
+const SIZE_TAGS = { '16:9': 'LANDSCAPE', '4:3': 'LANDSCAPE_4_3', '1:1': 'SQUARE', '3:4': 'PORTRAIT_3_4', '9:16': 'PORTRAIT' };
+function takeSizeTag(line) {
+  const i    = line.indexOf(LABEL_SEP);
+  const head = i >= 0 ? line.slice(0, i) : line;
+  const m    = head.match(/\[\s*(16:9|4:3|1:1|3:4|9:16)\s*\]/);
+  if (!m || (i < 0 && head.slice(0, m.index).trim())) return { line, size: '' };
+  let rest = (line.slice(0, m.index) + line.slice(m.index + m[0].length)).trim();
+  if (rest.startsWith(LABEL_SEP)) rest = rest.slice(LABEL_SEP.length).trim();   // "[9:16] || prompt" (no name)
+  return { line: rest, size: SIZE_TAGS[m[1]] };
+}
+
+function splitPromptLine(rawLine) {
+  const tag  = takeSizeTag(rawLine);
+  const line = tag.line;
+  const out  = splitPromptLineNoSize(line);
+  return out.skip ? out : Object.assign(out, { size: tag.size });
+}
+function splitPromptLineNoSize(line) {
   const i = line.indexOf(LABEL_SEP);
   if (i < 0) return { label: '', text: line };
   const rawLabel = line.slice(0, i).trim();
@@ -909,7 +1036,7 @@ function splitPromptLine(line) {
 // Parse the whole prompt box. texts[i] is what Flow receives, labels[i] is the
 // filename to use for it ('' = number it by position).
 function parsePrompts(raw) {
-  const texts = [], labels = [];
+  const texts = [], labels = [], sizes = [];
   String(raw || '').split('\n').forEach(l => {
     const line = l.trim();
     if (!line) return;
@@ -917,8 +1044,9 @@ function parsePrompts(raw) {
     if (p.skip) return;
     texts.push(p.text);
     labels.push(p.label);
+    sizes.push(p.size || '');
   });
-  return { texts, labels };
+  return { texts, labels, sizes };
 }
 
 // Labels that appear more than once would collide on disk (Chrome would append
@@ -1625,18 +1753,20 @@ async function handleStart() {
   if (isI2vStart) {
     if (!buildI2vQueue(true)) return; // doğrulama (sayı uyuşmazlığı vb.) — akış başlatılmaz
     prompts = i2vPromptList();
+    promptAspects = [];   // görselden video: boyut etiketi yok
   } else {
     const raw = document.getElementById('prompt-input').value.trim();
     if (!raw) { showNotif(t('err_no_prompt'), 'error'); return; }
     const parsed = parsePrompts(raw);
     prompts      = parsed.texts;
     promptLabels = parsed.labels;
+    promptAspects = parsed.sizes;
     if (!prompts.length) { showNotif(t('err_invalid_prompt'), 'error'); return; }
   }
 
   pauseIntent = null;  // yeni koşu → önceki koşudan kalan duraklat niyeti geçersiz
   renderDynamic({
-    status: 'running', prompts, currentIndex: 0, interval: selectedSecs,
+    status: 'running', prompts, currentIndex: 0, interval: selectedSecs, pace: selectedPace, dlQualityImg,
     currentPrompt: prompts[0],
     startedAt: Date.now(), pausedMs: 0, dlDone: 0, dlTimes: [],
     autoDownload, genSettings: buildGenSettings()
@@ -1648,7 +1778,9 @@ async function handleStart() {
     action:         'start',
     prompts,
     promptLabels,               // "1.1", "1.2", ... ('' = number this one by position)
+    promptAspects,              // per-prompt size from "[9:16]" tags ('' = the SETUP size)
     interval:       selectedSecs,
+    pace:           selectedPace,       // insan temposu: 'steady' | 'careful' | 'off'
     tabId:          flowTab.id,
     flowUrl:        flowTab.url || '',   // üretim hangi projede yapıldı → "Sonradan indir" numaralandırması için
     refImages:      refPayload.refImagesAll,   // geriye uyum (eski alan adı)
@@ -1819,7 +1951,7 @@ function renderGen(mode) {
   genCount = null;
   renderSegGroup('gen-count-group',
     (o.counts || []).map(c => ({ label: 'x' + c.n, value: c.n, selected: c.selected })),
-    v => { genCount = v; });
+    v => { genCount = v; renderPaceDesc(); });
 
   populateModels(o.models);
 
@@ -1874,6 +2006,123 @@ function setIntervalSecs(v) {
     .replace('{a}', selectedSecs).replace('{b}', selectedSecs + INTERVAL_SPREAD);
 }
 
+// ── Tempo (insan temposu) ──────────────────────────────
+// Sayılar TEK tablodan gelir: shared/pace-profiles.js (motor da aynı dosyayı okur) → panelin
+// anlattığı tempo ile motorun uyguladığı tempo ayrışamaz. Çeviriler sayı içermez.
+const PACES = ['steady', 'careful', 'off'];   // 'off' = Hızlı (elle bekleme süresi, sınır yok)
+function paceProfileOf(key) { return (window.FOX_PACE && window.FOX_PACE.profiles[key]) || null; }
+function paceHiRes() { return !!autoDownload && !!dlQualityImg && dlQualityImg !== '1k'; }
+
+// Hesabın yavaşlama durumu (motorun foxPace kaydından; boot ve storage.onChanged doldurur).
+// Flow uyardıktan sonra motor bir süre daha yavaş çalışır; panel de aynı katsayıyla anlatır,
+// yoksa "saatte 45 görsel" derken motor 22 yapıyor olurdu.
+let paceMem = { slow: 1, flagAt: 0 };
+function paceSlowNow() {
+  const keep = (window.FOX_PACE && window.FOX_PACE.flagMemoryMs) || 0;
+  return (paceMem.flagAt && Date.now() - paceMem.flagAt <= keep) ? Math.max(1, paceMem.slow || 1) : 1;
+}
+function setPaceMem(p) {
+  const before = paceSlowNow();
+  paceMem = { slow: (p && p.slow) || 1, flagAt: (p && p.flagAt) || 0 };
+  if (paceSlowNow() !== before) renderPaceDesc();
+}
+
+function fmtDuration(hours) {
+  const m = Math.max(1, Math.round(hours * 60));
+  const h = Math.floor(m / 60), r = m % 60;
+  return h > 0 ? `${h} ${t('unit_hour')}${r ? ' ' + r + ' ' + t('unit_min') : ''}` : `${r} ${t('unit_min')}`;
+}
+
+// Seçili temponun ne yaptığını ve bu prompt listesinin yaklaşık ne kadar süreceğini yazar.
+// Yalnız t() metinleri ve sayılar basılır (prompt/motor metni innerHTML'e girmez).
+function renderPaceDesc() {
+  const el = document.getElementById('pace-desc');
+  if (!el) return;
+  const prof = paceProfileOf(selectedPace);
+  if (!prof) { el.innerHTML = t('pace_desc_fast'); return; }
+  const hi   = paceHiRes();
+  const slow = paceSlowNow();
+  const per  = Math.max(1, parseInt(genCount, 10) || 1);   // prompt başına görsel
+  const rate = window.FOX_PACE.imagesPerHour(prof, per, hi, slow);
+  const hour = prof.limits.find(l => l.windowMs === 3600000) || prof.limits[prof.limits.length - 1];
+  let html = t('pace_desc').replace('{rate}', Math.max(1, Math.round(rate)))
+    .replace('{gap}', Math.round(prof.gap[0] * slow) + '–' + Math.round(prof.gap[1] * slow))
+    .replace('{every}', prof.brk[0] + '–' + prof.brk[1])
+    .replace('{cap}', Math.max(1, Math.floor(hour.max / slow))) +
+    ' ' + t(selectedPace === 'careful' ? 'pace_tip_careful' : 'pace_tip_steady');
+  if (slow > 1) html += ' ' + t('pace_slow_note').replace('{time}', fmtFinishAt(paceMem.flagAt - Date.now()));
+  if (hi) html += ' ' + t('pace_hires_note');
+  let n = 0;
+  try { n = parsePrompts(document.getElementById('prompt-input').value || '').texts.length; } catch (_) {}
+  if (n > 0) {
+    html += ' <span class="pace-eta">' +
+      t('pace_eta').replace('{n}', n).replace('{time}', fmtDuration(n * per / rate)) + '</span>';
+  }
+  el.innerHTML = html;
+}
+
+// opts.save: seçimi sakla · opts.tell: süren koşuya (ya da toplu indirmeye) bildir.
+// Kaydetme YALNIZ kullanıcı tıklayınca ya da motor tempoyu değiştirince yapılır. Boyama
+// sırasında kaydetmek, depodaki seçimi daha okunmadan varsayılanla ezerdi (kütüphaneyi bir
+// kez silen hata tam olarak buydu — bkz. refStateLoaded).
+function setPace(p, opts) {
+  const o = opts || {};
+  selectedPace = PACES.includes(p) ? p : 'steady';
+  document.querySelectorAll('#pace-group .seg-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.pace === selectedPace));
+  const manual = document.getElementById('pace-manual');
+  if (manual) manual.style.display = selectedPace === 'off' ? 'flex' : 'none';
+  renderPaceDesc();
+  if (o.save) { try { chrome.storage.local.set({ afPace: selectedPace }); } catch (_) {} }
+  const live = (autoState && (autoState.status === 'running' || autoState.status === 'paused')) || bulkDownloading;
+  if (o.tell && live) {
+    try { chrome.runtime.sendMessage({ action: 'setPace', pace: selectedPace }).catch(() => {}); } catch (_) {}
+  }
+}
+
+// İlerleme kartındaki "şu an ne oluyor" satırı: tempo beklemesi (geri sayım / saat) ya da
+// FoX'un kendi duraklatmasının nedeni. renderClock ile saniyede bir tazelenir; metin
+// textContent ile yazılır.
+function renderPaceWait(st) {
+  const el = document.getElementById('prog-pace');
+  if (!el) return;
+  let text = '';
+  const paused = st && st.status === 'paused' ? st.pauseReason : '';
+  const wait = st && st.status === 'running' && st.paceWait;
+  if (paused === 'throttle') {
+    // FoX kendi duraklattı: Flow'un istediği dinlenme ne zaman bitiyor (Devam'a basılsa da o saate dek beklenir)
+    const rest = (st.paceRestUntil || 0) - Date.now();
+    text = rest <= 0 ? t('pace_paused_rested')
+      : t(st.pauseWhy === 'files' ? 'pace_paused_files' : 'pace_paused_throttle').replace('{time}', fmtFinishAt(rest));
+  } else if (paused === 'stuck' || paused === 'downloads') {
+    text = t(paused === 'stuck' ? 'pace_paused_stuck' : 'pace_paused_downloads');
+  } else if (wait && (wait.why === 'hidden' || wait.why === 'lead')) {
+    text = t(wait.why === 'hidden' ? 'pace_wait_hidden' : 'pace_wait_lead');   // bitişi bilinmeyen beklemeler
+  } else if (wait && wait.until > Date.now()) {            // süresi geçmiş bir bekleme gösterilmez
+    const left = wait.until - Date.now();
+    const key = { gap: 'pace_wait_gap', break: 'pace_wait_break', limit: 'pace_wait_limit',
+                  cooldown: 'pace_wait_cooldown', files: 'pace_wait_files' }[wait.why] || 'pace_wait_gap';
+    text = t(key).replace('{left}', fmtClock(left)).replace('{time}', fmtFinishAt(left));
+  }
+  el.textContent = text;
+  el.style.display = text ? '' : 'none';
+}
+
+// "Sonradan indir" düğmesinin altındaki satır: toplu indirme tempo yüzünden bekliyorsa (sınır,
+// Flow'un istediği dinlenme) neden ve ne zamana kadar. Koşu yokken bunu başka hiçbir şey göstermez.
+function renderDlWait(st) {
+  const el = document.getElementById('dl-wait');
+  if (!el) return;
+  const w = st && st.bulkDownloading && st.dlWait;
+  let text = '';
+  if (w && w.until > Date.now()) {
+    const key = { limit: 'dl_wait_limit', cooldown: 'dl_wait_cooldown', files: 'dl_wait_files' }[w.why] || 'dl_wait_limit';
+    text = t(key).replace('{time}', fmtFinishAt(w.until - Date.now()));
+  }
+  el.textContent = text;
+  el.style.display = text ? '' : 'none';
+}
+
 // ── Helpers ────────────────────────────────────────────
 let draftSaveTimer = null;
 function updateLineCount() {
@@ -1883,6 +2132,7 @@ function updateLineCount() {
   const n = parsePrompts(v).texts.length;
   const el = document.getElementById('line-count');
   if (el) el.textContent = n;
+  if (typeof renderPaceDesc === 'function') renderPaceDesc();   // "N promptunuz: yaklaşık ..." güncel kalsın
   // Prompt TASLAĞINI kaydet (debounce ~400ms): textarea'yı değiştiren HER yol (yazma,
   // .txt yükleme, temizleme) buradan geçer → taslak storage'da hep günceldir; per-tab
   // panel (v93) sekme değişiminde kapanıp yeniden yüklenince boot'ta geri yüklenir.
@@ -1945,6 +2195,7 @@ function updateDownloadAllBtn(state) {
 // "Sonradan İndir" butonu: manuel indirme çalışırken "Durdur"a (kırmızı) döner.
 function updateDownloadLaterBtn(state) {
   bulkDownloading = !!(state && state.bulkDownloading);
+  renderDlWait(state);
   // Control + Görselden Video sekmelerindeki kopyalar birlikte güncellenir
   ['btn-download-later', 'btn-download-later-i2v'].forEach(id => {
     const btn = document.getElementById(id);
@@ -2137,6 +2388,7 @@ document.addEventListener('DOMContentLoaded', () => {
   dlToggles.forEach(({ chk }) => chk.addEventListener('change', () => {
     autoDownload = chk.checked;
     syncDlToggles();
+    renderPaceDesc();   // 2K/4K notu ve süre tahmini oto indirmeye bağlı
   }));
 
   // "Sonradan indir" — oto indirme kapalıyken (veya sonradan) üretilen TÜM görselleri
@@ -2157,6 +2409,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const r = await chrome.runtime.sendMessage({
         action: 'downloadAll', tabId: flowTab.id, flowUrl: flowTab.url || '',
         dlQualityImg, dlQualityVid, genSettings: buildGenSettings(),
+        pace: selectedPace,   // 2K/4K toplu indirme de saatlik sınıra uyar
         // Foto→Video sekmesinden VEYA VİDEO modundan indirme → yalnız videolar insin (referans görseller değil)
         videoOnly: (activeTab === 'i2v' || genMode === 'VIDEO')
       });
@@ -2205,7 +2458,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
   };
-  wireQualityChips(['img-quality-group', 'img-quality-group-i2v'], v => { dlQualityImg = v; }, () => dlQualityImg);
+  wireQualityChips(['img-quality-group', 'img-quality-group-i2v'], v => { dlQualityImg = v; renderPaceDesc(); }, () => dlQualityImg);
   wireQualityChips(['vid-quality-group', 'vid-quality-group-i2v'], v => { dlQualityVid = v; }, () => dlQualityVid);
 
   // Üretim ayarları: Flow'dan getir + mode değişimi + model seçimi
@@ -2240,7 +2493,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Flow aç
   document.getElementById('conn-btn').addEventListener('click', () => {
-    chrome.tabs.create({ url: 'https://labs.google/fx/tools/flow' });
+    chrome.tabs.create({ url: 'https://flow.google.com/' });
   });
 
   // Interval kontrolleri — Control + Foto→Video sekmelerindeki kopyalar senkron
@@ -2258,6 +2511,12 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.qchip[data-s]').forEach(chip => {
     chip.addEventListener('click', () => setIntervalSecs(parseInt(chip.dataset.s)));
   });
+  document.querySelectorAll('#pace-group .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => setPace(btn.dataset.pace, { save: true, tell: true }));
+  });
+  document.getElementById('failed-copy').addEventListener('click', copyFailedPrompts);
+  document.getElementById('failed-regen').addEventListener('click', regenFailedPrompts);
+  document.getElementById('failed-text').addEventListener('input', () => { failedEdited = true; });
 
   // Prompt sayacı
   document.getElementById('prompt-input').addEventListener('input', () => {
@@ -2305,6 +2564,20 @@ document.addEventListener('DOMContentLoaded', () => {
         todayUsage = msg.usageCount;
         chrome.storage.local.set({ todayUsage, usageDate: todayStr() });
         renderTodayStat();
+      }
+    } else if (msg.type === 'pace') {
+      // Motor YALNIZ bekleme/duraklatma bilgisini yolladı (tam durum yayını değil) → satırı güncelle.
+      for (const s of [autoState, clockState]) {
+        if (s) { s.paceWait = msg.paceWait || null; s.pauseReason = msg.pauseReason || ''; s.dlWait = msg.dlWait || null; }
+      }
+      renderPaceWait(clockState || autoState);
+      renderDlWait(autoState);
+    } else if (msg.type === 'progress') {
+      // Bir dosya kaydedildi: çubuk ve süre tahmini beklemeler sırasında da ilerlesin.
+      if (autoState && (autoState.status === 'running' || autoState.status === 'paused')) {
+        autoState.dlDone = msg.dlDone;
+        if (Array.isArray(msg.dlTimes)) autoState.dlTimes = msg.dlTimes;
+        renderProgress(autoState);
       }
     } else if (msg.type === 'log') {
       appendLog(msg.entry);

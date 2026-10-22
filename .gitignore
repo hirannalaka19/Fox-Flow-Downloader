@@ -12,3 +12,7 @@ desktop.ini
 # Python bytecode from tools/
 __pycache__/
 *.pyc
+
+# Throw-away output of tests/pace (browser profiles, built test pages, mutation copies)
+tests/pace/.*/
+tests/pace/.page_out.txt

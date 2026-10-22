@@ -313,6 +313,13 @@ html, body {
   font-size: 11px; color: var(--muted); text-align: center;
   margin: -2px 0 2px; letter-spacing: .2px;
 }
+/* İnsan temposu: açıklama, elle süre bloğu, ilerleme kartındaki durum satırı */
+.pace-desc { font-size: 11.5px; line-height: 1.5; color: var(--sub); }
+.pace-desc strong { color: var(--text); font-weight: 600; }
+.pace-eta { display: block; margin-top: 4px; color: var(--accent2); font-weight: 600; }
+.pace-note { font-size: 11px; line-height: 1.45; color: var(--sub); opacity: .9; }
+#pace-manual { flex-direction: column; gap: 11px; }
+.prog-pace { font-size: 11.5px; line-height: 1.45; color: var(--accent2); }
 .quick-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .qchip {
   padding: 5px 11px; border-radius: var(--r-pill);
@@ -352,6 +359,21 @@ html, body {
 }
 .prog-current { font-size: 12px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prog-eta     { font-size: 11px; color: var(--muted); }
+/* Üretilemeyen promptlar kutusu (koşu sonu) */
+.failed-box   { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding: 10px; border-radius: 10px;
+                border: 1px solid rgba(248, 113, 113, .35); background: rgba(248, 113, 113, .08); }
+.failed-title { font-size: 12px; font-weight: 700; color: #f87171; }
+.failed-hint  { font-size: 11px; line-height: 1.45; color: var(--sub); }
+.failed-text  { width: 100%; box-sizing: border-box; resize: vertical; min-height: 60px; font: 11.5px/1.45 ui-monospace, Consolas, monospace;
+                color: var(--text); background: rgba(0, 0, 0, .25); border: 1px solid rgba(255, 255, 255, .08); border-radius: 8px; padding: 6px 8px; }
+.failed-copy  { align-self: flex-start; padding: 6px 14px; border-radius: 8px; border: 1px solid rgba(248, 113, 113, .45);
+                background: transparent; color: #f87171; font-weight: 600; cursor: pointer; }
+.failed-copy:hover { background: rgba(248, 113, 113, .12); }
+.failed-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.failed-regen { padding: 6px 14px; border-radius: 8px; border: 1px solid #f87171; background: #f87171; color: #1a1a1a;
+                font-weight: 700; cursor: pointer; }
+.failed-regen:hover { filter: brightness(1.08); }
+.failed-regen:disabled { opacity: .55; cursor: default; }
 
 /* ── Footer ──────────────────────────────────── */
 .footer {

@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><pre id="o">pending</pre>
+<script src="sw_harness.js"></script>
+<script>
+// The page-side tile reader (flowCollectTiles, the real function from background.js) on a small
+// fixture: which cards count as a slow-down signal from Flow?
+(async () => {
+  try {
+    const w = await bootSW();
+    if (!w.document.body) await new Promise(r => w.addEventListener('DOMContentLoaded', r));   // the engine is ready before the parser is
+    w.frameElement.style.cssText = 'display:block;width:1200px;height:900px;border:0';   // rects are 0 in a hidden frame
+    const card = (left, top, html) =>
+      '<div style="position:absolute;left:' + left + 'px;top:' + top + 'px;width:320px;height:180px;overflow:hidden">' + html + '</div>';
+    w.document.body.insertAdjacentHTML('beforeend',
+      card(20, 20, '<span>We noticed some unusual activity. Please wait a few moments before retrying. You have not been charged for this generation.</span>') +
+      card(360, 20, "<span>You're requesting generations too quickly. Please try again in a little while.</span>") +
+      card(700, 20, '<span>Failed</span><p>Something went wrong.</p>') +
+      card(20, 220, '<span>A cat running too quickly across a field</span>'));
+    const tiles = w.flowCollectTiles();
+    const at = (left, top) => tiles.find(t => Math.abs(t.left - left) < 3 && Math.abs(t.top - top) < 3);
+    const kind = t => (t ? t.state + '/' + (t.failKind || '') : 'none');
+    T('"unusual activity" card = a slow-down signal', kind(at(20, 20)) === 'failed/throttle', kind(at(20, 20)));
+    T('"requesting generations too quickly" card = a slow-down signal too', kind(at(360, 20)) === 'failed/throttle', kind(at(360, 20)));
+    T('an ordinary failed card is NOT a slow-down signal', kind(at(700, 20)) === 'failed/genuine', kind(at(700, 20)));
+    T('a caption that merely says "too quickly" is not a failed card', kind(at(20, 220)) === 'none', kind(at(20, 220)));
+    T('the engine counts exactly the two signals', tiles.filter(t => t.state === 'failed' && t.failKind === 'throttle').length === 2, tiles);
+
+    // ── Flow's grid keeps one row height, so a 9:16 card is narrow (run of 2026-10-22: every 9:16
+    //    image was missed because a card had to be 150 px WIDE) ──
+    const PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const img = (left, top, wd, ht, name) =>
+      '<img src="' + PX + '#name=' + name + '" style="position:absolute;left:' + left + 'px;top:' + top + 'px;width:' + wd + 'px;height:' + ht + 'px">';
+    w.document.body.innerHTML =
+      img(20, 500, 284, 160, 'wide') + img(314, 500, 90, 160, 'tall') + img(414, 500, 160, 160, 'square') +
+      '<div style="position:absolute;left:584px;top:500px;width:90px;height:160px"><span>Failed</span><p>Something went wrong.</p></div>' +
+      img(700, 500, 40, 40, 'avatar') + img(20, 700, 300, 50, 'banner');
+    const row = w.flowCollectTiles();
+    const names = row.map(t => t.state === 'complete' ? (t.key.split('#name=')[1] || '?') : t.state);
+    T('a tall 9:16 card counts like a wide or square one, in grid order (oldest first)',
+      JSON.stringify(names) === JSON.stringify(['failed', 'square', 'tall', 'wide']), names);
+    T('a tall failed card keeps its place (so the numbers after it do not shift)',
+      row.filter(t => t.state === 'failed').length === 1, row);
+    T('small icons and thin strips are still not cards', !names.includes('avatar') && !names.includes('banner'), names);
+  } catch (e) { T('collector test threw', false, String(e && e.stack || e).slice(0, 300)); }
+  finish();
+})();
+</script>

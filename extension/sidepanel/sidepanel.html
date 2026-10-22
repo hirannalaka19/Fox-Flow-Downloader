@@ -254,6 +254,8 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span data-i18n="btn_download_later">Üretilenleri indir (seçili çözünürlükle)</span>
       </button>
+      <!-- Toplu indirme tempo yüzünden bekliyorsa (sınır, Flow'un istediği dinlenme) neden ve ne zamana kadar: renderDlWait() -->
+      <div class="prog-pace" id="dl-wait" style="display:none"></div>
       <div class="info-card info-warn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
           <circle cx="12" cy="12" r="10"/>
@@ -320,27 +322,46 @@ Portrait of an ancient wizard"></textarea>
       <div class="fold-body">
     <div class="card">
       <div class="card-head">
-        <div class="card-title" data-i18n="card_interval">BEKLEME SÜRESİ</div>
-        <span class="card-meta" data-i18n="interval_meta">Promptlar arası</span>
+        <div class="card-title" data-i18n="card_pace">PACE</div>
+        <span class="card-meta" data-i18n="pace_meta">How fast FoX works</span>
       </div>
-      <div class="interval-row">
-        <button class="interval-step" id="btn-minus">−</button>
-        <div class="interval-display">
-          <input type="number" id="interval-input" value="5" min="1" max="300">
-          <span class="interval-unit" data-i18n="seconds">saniye</span>
+      <!-- İnsan temposu: Steady/Careful = aralıklı gönderim + mola + saatlik sınır (tablo:
+           shared/pace-profiles.js). Fast = eski davranış (elle bekleme süresi, sınır yok).
+           Yeni düğmeler data-pace taşır; data-s KULLANMAYIN (o, bekleme çiplerinin kancası). -->
+      <div class="seg" id="pace-group">
+        <button class="seg-btn active" data-pace="steady" data-i18n="pace_steady">Steady</button>
+        <button class="seg-btn" data-pace="careful" data-i18n="pace_careful">Careful</button>
+        <button class="seg-btn" data-pace="off" data-i18n="pace_fast">Fast</button>
+      </div>
+      <!-- Seçili tempo ne yapar + bu liste ne kadar sürer: renderPaceDesc() yazar (data-i18n YOK) -->
+      <div class="pace-desc" id="pace-desc"></div>
+      <!-- Elle bekleme süresi: yalnız "Fast" seçiliyken görünür (setPace) -->
+      <div id="pace-manual" style="display:none">
+        <div class="card-head">
+          <div class="card-title" data-i18n="card_interval">BEKLEME SÜRESİ</div>
+          <span class="card-meta" data-i18n="interval_meta">Promptlar arası</span>
         </div>
-        <button class="interval-step" id="btn-plus">+</button>
+        <div class="interval-row">
+          <button class="interval-step" id="btn-minus">−</button>
+          <div class="interval-display">
+            <input type="number" id="interval-input" value="5" min="1" max="300">
+            <span class="interval-unit" data-i18n="seconds">saniye</span>
+          </div>
+          <button class="interval-step" id="btn-plus">+</button>
+        </div>
+        <!-- Bekleme sabit değil: her prompt için [n, n+10] arasından rastgele seçilir.
+             Metin setIntervalSecs() tarafından yazılır (dil ve sayılar dinamik). -->
+        <div class="interval-rand" id="interval-rand">rastgele 5–15 sn</div>
+        <div class="quick-chips">
+          <button class="qchip active" data-s="5">5s</button>
+          <button class="qchip" data-s="30">30s</button>
+          <button class="qchip" data-s="60">1dk</button>
+          <button class="qchip" data-s="90">90s</button>
+          <button class="qchip" data-s="120">2dk</button>
+        </div>
       </div>
-      <!-- Bekleme sabit değil: her prompt için [n, n+10] arasından rastgele seçilir.
-           Metin setIntervalSecs() tarafından yazılır (dil ve sayılar dinamik). -->
-      <div class="interval-rand" id="interval-rand">rastgele 5–15 sn</div>
-      <div class="quick-chips">
-        <button class="qchip active" data-s="5">5s</button>
-        <button class="qchip" data-s="30">30s</button>
-        <button class="qchip" data-s="60">1dk</button>
-        <button class="qchip" data-s="90">90s</button>
-        <button class="qchip" data-s="120">2dk</button>
-      </div>
+      <!-- Sessiz modda FoX yalnız Flow sekmesi GÖRÜNÜRKEN çalışır (gizliyse bekler); ekranı kendisi açık tutar -->
+      <div class="pace-note" data-i18n="pace_visible_note">Keep the Flow tab visible on screen while FoX works. FoX keeps the screen on by itself; if the tab is hidden or covered, it waits.</div>
       <!-- "Olağan dışı etkinlik" hatası bilgi kartı (kırmızı) -->
       <div class="info-card info-read">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:1px">
@@ -348,7 +369,7 @@ Portrait of an ancient wizard"></textarea>
           <line x1="12" y1="8" x2="12" y2="12"/>
           <line x1="12" y1="16" x2="12.01" y2="16"/>
         </svg>
-        <span data-i18n-html="info_unusual_activity">Google'da <strong>"olağan dışı etkinlik algılandı"</strong> uyarısı alırsanız bu <strong>eklentiden kaynaklanmaz</strong>; Google'ın Chrome üzerindeki güvenlik kontrolüdür. Bu uyarı <strong>Chrome</strong> tarayıcısında çok daha sık görülür. Kesin çözüm için <strong>Microsoft Edge</strong> tarayıcısına geçmenizi öneririz; eklenti Edge'de sorunsuz çalışır ve bu uyarı neredeyse hiç çıkmaz.</span>
+        <span data-i18n-html="info_unusual_activity">If Flow shows <strong>"We noticed some unusual activity"</strong>, it has refused the request because too much came from you in a short time. FoX then rests by itself (longer each time), stays slower for the next hours, and pauses the run if it keeps happening. Do not push on, and do not switch to another browser to continue: wait, keep the <strong>Steady</strong> or <strong>Careful</strong> pace, and turn off any VPN.</span>
       </div>
     </div>
       </div>
@@ -365,6 +386,8 @@ Portrait of an ancient wizard"></textarea>
       </div>
       <div class="prog-track"><div class="prog-fill" id="prog-fill" style="width:0%"></div></div>
       <div class="prog-current" id="prog-current"></div>
+      <!-- Şu an ne oluyor (boşluk / mola / saatlik sınır / soğuma / FoX duraklattı): renderPaceWait() -->
+      <div class="prog-pace" id="prog-pace" style="display:none"></div>
       <div class="prog-times">
         <div class="prog-time">
           <span class="prog-time-lbl" data-i18n="prog_elapsed">Elapsed</span>
@@ -380,6 +403,16 @@ Portrait of an ancient wizard"></textarea>
         </div>
       </div>
       <div class="prog-eta"     id="prog-eta"></div>
+      <!-- Koşu sonunda hâlâ üretilemeyen promptlar: yeniden yazıp tekrar çalıştırmak için kopyalanır (renderFailed) -->
+      <div class="failed-box" id="failed-box" style="display:none">
+        <div class="failed-title" id="failed-title"></div>
+        <div class="failed-hint" data-i18n="failed_hint">Flow refused these twice. Change the wording here (keep the name in front of ||), then press Generate again.</div>
+        <textarea class="failed-text" id="failed-text" rows="4" spellcheck="false"></textarea>
+        <div class="failed-actions">
+          <button class="failed-regen" id="failed-regen" type="button" data-i18n="failed_regen">Generate again</button>
+          <button class="failed-copy" id="failed-copy" type="button" data-i18n="failed_copy">Copy</button>
+        </div>
+      </div>
     </div>
 
     <!-- Local build note -->
@@ -541,6 +574,7 @@ Portrait of an ancient wizard"></textarea>
   </div>
 </div>
 
+<script src="../shared/pace-profiles.js"></script>
 <script src="i18n.js"></script>
 <script src="sidepanel.js"></script>
 <script src="folds.js"></script>

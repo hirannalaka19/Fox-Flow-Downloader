@@ -73,6 +73,9 @@
   }
 
   function sumTiming() {
+    // İnsan temposu seçiliyse özet onun adıdır; "Hızlı"da eski bekleme aralığı yazılır.
+    const pb = document.querySelector('#pace-group .seg-btn.active');
+    if (pb && pb.dataset.pace !== 'off') return pb.textContent.trim();
     const inp = document.getElementById('interval-input');
     if (!inp || !inp.value) return '';
     const s = parseInt(inp.value, 10);
