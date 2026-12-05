@@ -2,6 +2,20 @@
 
 All notable changes to FoX Flow Downloader. Dates are in the format YYYY-MM-DD.
 
+## [2.1.0] - 2026-12-05
+
+### Added
+- **Videos.** **Check** now counts pictures and videos, and you choose **Pictures**, **Videos** or
+  **Both**. Videos are downloaded at 720p (the original), 1080p or 4K through Flow's own menu; FoX
+  waits up to 10 minutes (15 for 4K) while Flow makes an upscaled video.
+- With **Both**, pictures and videos go into separate folders, one per size, and are numbered
+  separately, so adding a video never renumbers the pictures.
+- The credits question covers videos, with the total per kind.
+
+### Changed
+- A video file is never taken for a picture's file, nor the other way round.
+- A video that Google's file servers send directly (without Flow's page in between) is recognised.
+
 ## [2.0.3] - 2026-12-04
 
 ### Fixed
@@ -52,4 +66,5 @@ FoX became a download-only tool and was renamed from *FoX Google Flow Easy* to
 
 *FoX Google Flow Easy*: batch prompt automation for Google Flow. Retired in 2.0.0.
 
+[2.1.0]: https://github.com/hirannalaka19/fox-flow-downloader/releases/tag/v2.1.0
 [2.0.3]: https://github.com/hirannalaka19/fox-flow-downloader/releases/tag/v2.0.3

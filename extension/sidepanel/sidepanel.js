@@ -8,11 +8,11 @@ const SETTINGS_KEY = 'fx.settings';
 const UPSCALE_GAP_S = 45;   // keep in step with CFG.GAP_UPSCALE_MS in background.js
 const $ = id => document.getElementById(id);
 
-let settings = { quality: '1K', naming: 'title', newest: '', skipSaved: true };
+let settings = { kinds: 'image', quality: '1K', videoQuality: '720p', naming: 'title', newest: '', skipSaved: true };
 let state = null;
 let flowTab = null;
 let pendingCredits = false;
-let have = null;   // the folder the user showed: { name, keys } (pictures FoX must not download again)
+let have = null;   // the folder the user showed: { name, keys } (files FoX must not download again)
 
 const send = msg => chrome.runtime.sendMessage(msg).catch(e => ({ ok: false, error: String((e && e.message) || e) }));
 const clock = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -30,7 +30,7 @@ async function refreshTab() {
   try { flowTab = await findFlowTab(); } catch (_) { flowTab = null; }
   const line = $('tab-line');
   line.textContent = flowTab ? 'Flow project tab found' + (state && state.project ? ': ' + state.project : '')
-                             : 'Open a Flow project (the page with your pictures) in this window.';
+                             : 'Open a Flow project (the page with your pictures and videos) in this window.';
   line.className = 'sub ' + (flowTab ? 'ok' : 'bad');
   renderButtons();
 }
@@ -39,41 +39,98 @@ function saveSettings() {
   chrome.storage.local.set({ [SETTINGS_KEY]: settings }).catch(() => {});
 }
 
-function offerOf(label) {
-  const offered = (state && state.scan && state.scan.offered) || [];
+// Pictures and videos have their own sizes, settings and offers.
+const SIZE_ROWS = {
+  image: { row: 'image-sizes', seg: 'quality', note: 'quality-note', attr: 'quality', setting: 'quality', offered: 'offered',
+           one: 'picture', many: 'pictures', original: '1K is the picture as Flow made it. It downloads fast and costs nothing.' },
+  video: { row: 'video-sizes', seg: 'video-quality', note: 'video-quality-note', attr: 'vquality', setting: 'videoQuality', offered: 'offeredVideo',
+           one: 'video', many: 'videos', original: '720p is the video as Flow made it. It downloads fast and costs nothing.' }
+};
+
+const scanOf = () => (state && state.scan) || null;
+// How many of a kind the last Check found (an older Check knew pictures only).
+function found(kind) {
+  const scan = scanOf();
+  if (!scan) return null;
+  if (kind === 'video') return scan.videos || 0;
+  return scan.images != null ? scan.images : scan.count || 0;
+}
+// The kinds this download will take: what the user chose, minus a kind the project does not have.
+function chosenKinds() {
+  const wanted = settings.kinds === 'both' ? ['image', 'video'] : [settings.kinds === 'video' ? 'video' : 'image'];
+  if (!scanOf()) return wanted;
+  const present = wanted.filter(kind => found(kind) > 0);
+  return present.length ? present : wanted;
+}
+const sizeOf = kind => settings[SIZE_ROWS[kind].setting];
+
+function offerOf(kind, label) {
+  const offered = (scanOf() && scanOf()[SIZE_ROWS[kind].offered]) || [];
   return offered.find(q => q.label === label) || null;
 }
 
-function renderQuality() {
-  const offered = (state && state.scan && state.scan.offered) || [];
-  for (const button of $('quality').querySelectorAll('button')) {
-    const label = button.dataset.quality;
-    const offer = offerOf(label);
+function renderKinds() {
+  const scan = scanOf();
+  for (const button of $('kinds').querySelectorAll('button')) {
+    const kind = button.dataset.kind;
+    const count = !scan ? null : kind === 'both' ? found('image') + found('video') : found(kind);
+    const empty = !!scan && (kind === 'both' ? !(found('image') && found('video')) : count === 0);
+    button.disabled = busy() || empty;
+    button.classList.toggle('off', empty);
+    button.setAttribute('aria-checked', String(settings.kinds === kind));
+    $('kind-count-' + kind).textContent = count == null ? '\u00a0' : String(count);
+  }
+  const note = $('kind-note');
+  const wanted = settings.kinds === 'both' ? ['image', 'video'] : [settings.kinds === 'video' ? 'video' : 'image'];
+  const missing = scan ? wanted.filter(kind => found(kind) === 0) : [];
+  note.hidden = !missing.length;
+  note.className = 'note warn';
+  if (missing.length) note.textContent = 'This project has no ' + missing.map(kind => SIZE_ROWS[kind].many).join(' or ') + '.';
+  $('image-sizes').hidden = !chosenKinds().includes('image');
+  $('video-sizes').hidden = !chosenKinds().includes('video');
+}
+
+function renderSizeRow(kind) {
+  const meta = SIZE_ROWS[kind];
+  const offered = (scanOf() && scanOf()[meta.offered]) || [];
+  const chosen = sizeOf(kind);
+  for (const button of $(meta.seg).querySelectorAll('button')) {
+    const label = button.dataset[meta.attr];
+    const offer = offerOf(kind, label);
     const unavailable = offered.length > 0 && !!(!offer || offer.disabled || offer.upsell);
     button.disabled = unavailable || busy();
     button.classList.toggle('off', unavailable);
-    button.setAttribute('aria-checked', String(settings.quality === label));
+    button.setAttribute('aria-checked', String(chosen === label));
     button.title = unavailable ? 'Flow does not offer ' + label + ' on your plan' : '';
   }
-  const note = $('quality-note');
-  const chosen = offerOf(settings.quality);
-  const count = selectedCount();
+  const note = $(meta.note);
+  const offer = offerOf(kind, chosen);
+  const count = selectedCount(kind);
   note.className = 'note';
-  if (offered.length && (!chosen || chosen.disabled || chosen.upsell)) {
-    note.textContent = settings.quality + ' is greyed out in Flow\'s own menu: your Flow plan does not include it. Pick another size.';
+  if (offered.length && (!offer || offer.disabled || offer.upsell)) {
+    note.textContent = chosen + ' is greyed out in Flow\'s own menu: your Flow plan does not include it. Pick another size.';
     note.className = 'note warn';
-  } else if (naming.isUpscale(settings.quality)) {
+  } else if (naming.isUpscale(chosen)) {
     const minutes = count ? Math.max(1, Math.round(count * UPSCALE_GAP_S / 60)) : 0;
-    note.textContent = settings.quality + ' is made by Flow\'s servers, so FoX asks for one picture every ' + UPSCALE_GAP_S +
-      ' seconds' + (minutes ? ' (' + count + ' pictures: about ' + minutes + ' min)' : '') + '. Faster than that, Flow stops delivering.' +
-      (chosen && chosen.credits ? ' Flow says each one costs ' + chosen.credits + ' credits.' : '');
+    note.textContent = chosen + ' is made by Flow\'s servers, so FoX asks for one ' + meta.one + ' every ' + UPSCALE_GAP_S + ' seconds' +
+      (kind === 'video' ? ' at most, and Flow may take several minutes to make each one.'
+                        : (minutes ? ' (' + count + ' ' + meta.many + ': about ' + minutes + ' min)' : '') + '. Faster than that, Flow stops delivering.') +
+      (offer && offer.credits ? ' Flow says each one costs ' + offer.credits + ' credits.' : '');
   } else {
-    note.textContent = '1K is the picture as Flow made it. It downloads fast and costs nothing.';
+    note.textContent = meta.original;
   }
 }
 
-function selectedCount() {
-  const total = (state && state.scan && state.scan.count) || 0;
+function renderQuality() {
+  renderKinds();
+  renderSizeRow('image');
+  renderSizeRow('video');
+}
+
+// How many files of one kind (or of all chosen kinds) the next download takes.
+function selectedCount(kind) {
+  const kinds = kind ? [kind] : chosenKinds();
+  const total = kinds.reduce((sum, k) => sum + (found(k) || 0), 0);
   const newest = Math.max(0, Math.floor(Number(settings.newest) || 0));
   return newest ? Math.min(newest, total) : total;
 }
@@ -86,12 +143,16 @@ function renderScan() {
   list.hidden = !scan || !scan.count;
   list.textContent = '';
   if (!scan) return;
-  line.textContent = scan.count + ' pictures found' + (scan.count ? ' · ' + scan.titled + ' have a Flow title' : '') + ' · checked ' + clock(scan.at);
-  const named = naming.buildNames(scan.sample, settings.naming, scan.count);
-  named.forEach((item, i) => {
+  const images = found('image'), videos = found('video');
+  const what = images && videos ? images + ' pictures and ' + videos + ' videos' : videos ? videos + ' videos' : images + ' pictures';
+  line.textContent = what + ' found' + (scan.count ? ' · ' + scan.titled + ' have a Flow title' : '') + ' · checked ' + clock(scan.at);
+  const preview = (sample, total, ext) => naming.buildNames(sample || [], settings.naming, total).forEach((item, i) => {
     if (i === 3) list.appendChild(Object.assign(document.createElement('li'), { textContent: '…' }));
-    list.appendChild(Object.assign(document.createElement('li'), { textContent: item.name + '.jpg' }));
+    list.appendChild(Object.assign(document.createElement('li'), { textContent: item.name + ext }));
   });
+  if (chosenKinds().includes('image')) preview(scan.sample, images, '.jpg');
+  if (chosenKinds().includes('video')) preview(scan.sampleVideo, videos, '.mp4');
+  list.hidden = !list.childElementCount;
 }
 
 // "I already have some": read the picture names of a folder the user picks. FoX only reads the
@@ -110,24 +171,25 @@ async function pickFolder() {
     for await (const [name, handle] of dir.entries()) if (handle.kind === 'file') names.push(name);
   } catch (e) { showError('FoX could not read that folder: ' + String((e && e.message) || e)); return; }
   // Can FoX also save into this folder? Only when it is inside Downloads (the service worker checks).
-  const pictures = names.filter(name => naming.fileKey(name));
-  const reply = await send({ type: 'resolveFolder', name: dir.name, files: pictures.slice(0, 400) });
-  have = { name: dir.name, count: pictures.length, keys: naming.folderKeys(names), rel: (reply && reply.rel) || '' };
+  const media = names.filter(name => naming.fileKey(name));
+  const reply = await send({ type: 'resolveFolder', name: dir.name, files: media.slice(0, 400) });
+  have = { name: dir.name, count: media.length, keys: naming.folderKeys(names), rel: (reply && reply.rel) || '' };
   render();
 }
 
-// Where the files of the next run go: the folder the user showed, or a new one FoX makes.
-function targetFolder() {
-  if (have && have.rel) return have.rel;
+// Where the files of the next run go: the folder the user showed, or new ones FoX makes (one per size).
+function targetFolders() {
+  if (have && have.rel) return [have.rel];
   const project = naming.sanitizeName((state && state.project) || '', 60);
-  return project ? 'FoX Flow/' + project + ' ' + settings.quality : '';
+  return project ? [...new Set(chosenKinds().map(kind => 'FoX Flow/' + project + ' ' + sizeOf(kind)))] : [];
 }
 
 function renderFolder() {
   const running = !!state && state.status === 'running';
-  const folder = running ? state.folder : targetFolder();
-  $('folder-line').textContent = folder ? 'Saves into: Downloads/' + folder + (have && have.rel && !running ? ' (the folder you chose)' : '')
-                                        : 'Saves into a new folder in Downloads/FoX Flow.';
+  const folders = running ? String(state.folder || '').split(' · ').filter(Boolean) : targetFolders();
+  $('folder-line').textContent = folders.length
+    ? 'Saves into: ' + folders.map(f => 'Downloads/' + f).join(' and ') + (have && have.rel && !running ? ' (the folder you chose)' : '')
+    : 'Saves into a new folder in Downloads/FoX Flow.';
 }
 
 function renderHave() {
@@ -136,7 +198,7 @@ function renderHave() {
   $('have-clear').hidden = !have;
   $('have-pick').disabled = busy();
   if (!have) return;
-  line.textContent = 'Folder "' + have.name + '": ' + have.count + ' pictures. FoX skips the pictures with the same name and downloads only the rest. ' +
+  line.textContent = 'Folder "' + have.name + '": ' + have.count + ' files. FoX skips the files with the same name and downloads only the rest. ' +
     (have.rel ? 'The rest is saved into this same folder.'
               : 'The rest goes to a new folder in Downloads/FoX Flow: the browser lets FoX save only inside Downloads, and it does not know this folder.');
   line.className = 'note' + (have.count && have.rel ? '' : ' warn');
@@ -154,9 +216,21 @@ function renderButtons() {
   $('start').hidden = running;
   $('stop').hidden = !running;
   $('start').disabled = busy() || !flowTab || pendingCredits;
-  const count = selectedCount();
-  $('start').textContent = count ? 'Download ' + count + ' pictures at ' + settings.quality : 'Download at ' + settings.quality;
+  $('start').textContent = startText();
   for (const id of ['naming', 'newest', 'skip-saved']) $(id).disabled = busy();
+}
+
+function startText() {
+  const kinds = chosenKinds();
+  const count = selectedCount();
+  const newest = Math.max(0, Math.floor(Number(settings.newest) || 0));
+  if (kinds.length === 1) {
+    const meta = SIZE_ROWS[kinds[0]];
+    return count ? 'Download ' + count + ' ' + (count === 1 ? meta.one : meta.many) + ' at ' + sizeOf(kinds[0]) : 'Download at ' + sizeOf(kinds[0]);
+  }
+  if (!scanOf()) return 'Download pictures (' + settings.quality + ') and videos (' + settings.videoQuality + ')';
+  if (newest) return 'Download the ' + count + ' newest (' + settings.quality + ' / ' + settings.videoQuality + ')';
+  return 'Download ' + found('image') + ' pictures (' + settings.quality + ') and ' + found('video') + ' videos (' + settings.videoQuality + ')';
 }
 
 function renderProgress() {
@@ -183,7 +257,7 @@ function renderLive() {
   if (state.status === 'running' && wait) {
     if (wait.why === 'hidden') text = 'Paused: the Flow tab is hidden. Keep the Flow tab in front; FoX goes on by itself.';
     else if (wait.why === 'rest') text = 'Resting until ' + clock(wait.until) + ' (' + mmss(wait.until - Date.now()) + '): Flow stopped delivering upscaled files.';
-    else if (wait.why === 'gap') text = 'Next picture in ' + mmss(wait.until - Date.now());
+    else if (wait.why === 'gap') text = 'Next file in ' + mmss(wait.until - Date.now());
   }
   $('wait').textContent = text;
   $('skip-rest').hidden = !(state.status === 'running' && wait && wait.why === 'rest');
@@ -237,13 +311,16 @@ function applyState(next) {
 
 async function start(creditsOk) {
   if (!flowTab) return;
-  const reply = await send({ type: 'start', tabId: flowTab.id, quality: settings.quality, naming: settings.naming,
+  const reply = await send({ type: 'start', tabId: flowTab.id, kinds: settings.kinds, quality: settings.quality,
+                             videoQuality: settings.videoQuality, naming: settings.naming,
                              newest: settings.newest, skipSaved: settings.skipSaved, creditsOk: !!creditsOk,
                              haveKeys: have ? have.keys : [], haveFolder: have ? have.rel : '' });
   if (reply && reply.code === 'credits') {
     pendingCredits = true;
-    $('confirm-text').textContent = 'Flow says ' + settings.quality + ' costs ' + reply.credits + ' credits for each picture. ' +
-      reply.count + ' pictures: up to ' + reply.credits * reply.count + ' credits. Do you want that?';
+    const lines = reply.lines || [{ kind: 'image', quality: settings.quality, credits: reply.credits, count: reply.count }];
+    const total = reply.total || lines.reduce((sum, line) => sum + line.credits * line.count, 0);
+    $('confirm-text').textContent = lines.map(line => 'Flow says ' + line.quality + ' costs ' + line.credits + ' credits for each ' + SIZE_ROWS[line.kind].one + ' (' +
+      line.count + ' ' + (line.count === 1 ? SIZE_ROWS[line.kind].one : SIZE_ROWS[line.kind].many) + ').').join(' ') + ' Up to ' + total + ' credits. Do you want that?';
     $('confirm').hidden = false;
     renderButtons();
     return;
@@ -273,6 +350,18 @@ function wire() {
     const button = event.target.closest('button[data-quality]');
     if (!button || button.disabled) return;
     settings = Object.assign({}, settings, { quality: button.dataset.quality });
+    saveSettings(); render();
+  });
+  $('video-quality').addEventListener('click', event => {
+    const button = event.target.closest('button[data-vquality]');
+    if (!button || button.disabled) return;
+    settings = Object.assign({}, settings, { videoQuality: button.dataset.vquality });
+    saveSettings(); render();
+  });
+  $('kinds').addEventListener('click', event => {
+    const button = event.target.closest('button[data-kind]');
+    if (!button || button.disabled) return;
+    settings = Object.assign({}, settings, { kinds: button.dataset.kind });
     saveSettings(); render();
   });
   $('naming').addEventListener('change', event => { settings = Object.assign({}, settings, { naming: event.target.value }); saveSettings(); render(); });

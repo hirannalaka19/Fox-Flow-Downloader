@@ -17,20 +17,40 @@
 
   <main>
     <section class="card" aria-labelledby="h-check">
-      <h2 id="h-check"><span class="step">1</span> Find the pictures</h2>
+      <h2 id="h-check"><span class="step">1</span> Find the pictures and videos</h2>
       <button id="check" class="btn ghost" type="button">Check this project</button>
       <p id="scan-line" class="note" hidden></p>
       <ul id="names" class="names" hidden></ul>
     </section>
 
     <section class="card" aria-labelledby="h-quality">
-      <h2 id="h-quality"><span class="step">2</span> Pick the size</h2>
-      <div class="seg" id="quality" role="radiogroup" aria-labelledby="h-quality">
-        <button type="button" role="radio" data-quality="1K" aria-checked="false"><b>1K</b><span>original</span></button>
-        <button type="button" role="radio" data-quality="2K" aria-checked="false"><b>2K</b><span>upscaled</span></button>
-        <button type="button" role="radio" data-quality="4K" aria-checked="false"><b>4K</b><span>upscaled</span></button>
+      <h2 id="h-quality"><span class="step">2</span> Pick what and the size</h2>
+      <div class="seg" id="kinds" role="radiogroup" aria-label="What to download">
+        <button type="button" role="radio" data-kind="image" aria-checked="false"><b>Pictures</b><span id="kind-count-image">&nbsp;</span></button>
+        <button type="button" role="radio" data-kind="video" aria-checked="false"><b>Videos</b><span id="kind-count-video">&nbsp;</span></button>
+        <button type="button" role="radio" data-kind="both" aria-checked="false"><b>Both</b><span id="kind-count-both">&nbsp;</span></button>
       </div>
-      <p id="quality-note" class="note"></p>
+      <p id="kind-note" class="note" hidden></p>
+
+      <div id="image-sizes" class="sizes">
+        <p class="size-head" id="h-image-size">Picture size</p>
+        <div class="seg" id="quality" role="radiogroup" aria-labelledby="h-image-size">
+          <button type="button" role="radio" data-quality="1K" aria-checked="false"><b>1K</b><span>original</span></button>
+          <button type="button" role="radio" data-quality="2K" aria-checked="false"><b>2K</b><span>upscaled</span></button>
+          <button type="button" role="radio" data-quality="4K" aria-checked="false"><b>4K</b><span>upscaled</span></button>
+        </div>
+        <p id="quality-note" class="note"></p>
+      </div>
+
+      <div id="video-sizes" class="sizes" hidden>
+        <p class="size-head" id="h-video-size">Video size</p>
+        <div class="seg" id="video-quality" role="radiogroup" aria-labelledby="h-video-size">
+          <button type="button" role="radio" data-vquality="720p" aria-checked="false"><b>720p</b><span>original</span></button>
+          <button type="button" role="radio" data-vquality="1080p" aria-checked="false"><b>1080p</b><span>upscaled</span></button>
+          <button type="button" role="radio" data-vquality="4K" aria-checked="false"><b>4K</b><span>upscaled</span></button>
+        </div>
+        <p id="video-quality-note" class="note"></p>
+      </div>
 
       <label class="row" for="naming">File names
         <select id="naming">
@@ -39,9 +59,9 @@
         </select>
       </label>
       <label class="row" for="newest">Only the newest
-        <span class="inline"><input id="newest" type="number" min="0" step="1" inputmode="numeric" placeholder="all"> pictures</span>
+        <span class="inline"><input id="newest" type="number" min="0" step="1" inputmode="numeric" placeholder="all"> files</span>
       </label>
-      <label class="check"><input id="skip-saved" type="checkbox" checked> Skip pictures FoX already saved</label>
+      <label class="check"><input id="skip-saved" type="checkbox" checked> Skip files FoX already saved</label>
       <div class="have">
         <button id="have-pick" class="btn ghost small" type="button">I already have some: choose the folder</button>
         <p id="have-line" class="note" hidden></p>

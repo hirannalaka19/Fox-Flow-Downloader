@@ -141,7 +141,7 @@ try:
       fns: ['handleCheck','handleStart','handleStop','handleResolveFolder','pageCall','downloadItem','waitUntilAllowed'].filter(n => typeof self[n] !== 'function'),
       panel: typeof chrome.sidePanel, power: typeof (chrome.power && chrome.power.requestKeepAwake) }); })()"""))
     print(json.dumps(d))
-    T('the service worker starts (version 2.0.3, downloader build)', d['version'] == '2.0.3' and 'downloader' in d['build'] and d['status'] == 'idle', d)
+    T('the service worker starts (version 2.1.0, downloader build)', d['version'] == '2.1.0' and 'downloader' in d['build'] and d['status'] == 'idle', d)
     T('importScripts loaded the naming and claim files in the real worker', d['naming'] == 'function' and d['claim'] == 'function' and d['fns'] == [], d)
     T('no debugger, no notifications, no content scripts: only what a downloader needs',
       sorted(d['perms']) == ['downloads', 'power', 'scripting', 'sidePanel', 'storage'] and d['power'] == 'function', d['perms'])

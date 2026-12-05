@@ -68,18 +68,28 @@ const downloads = {
 
 // The fake Flow tab. `behave(id, attempt)` decides what Flow does with a request:
 //   { after: ms } deliver the file after ms · { never: true } · { notice: 'text' } · { dialog: 'text' } · { code: '…' }
+// options.videos: how many video cards come after the pictures (ids from 101 on, titles "Clip n"),
+// options.videoAt: put them between the pictures instead (an index into the newest-first list).
 function makeFlow(count, options) {
-  const o = Object.assign({ offered: [{ label: '1K' }, { label: '2K' }, { label: '4K' }], idsInNames: false, behave: () => ({ after: 800 }) }, options || {});
+  const o = Object.assign({ offered: [{ label: '1K' }, { label: '2K' }, { label: '4K' }], idsInNames: false, behave: () => ({ after: 800 }),
+                            offeredVideo: [{ label: '270p', caption: 'GIF' }, { label: '720p' }, { label: '1080p' }, { label: '4K' }], videos: 0 }, options || {});
   const flow = {
     o, path: '/project/p1', visible: true, requests: [], noticeList: [], cancelled: 0, attempts: {},
     // newest first, like Flow's grid
-    items: Array.from({ length: count }, (_, i) => ({ id: UUID(count - i), title: (o.titles || {})[count - i] !== undefined ? o.titles[count - i] : 'Pic ' + (count - i), top: Math.floor(i / 3) * 200, left: (i % 3) * 300 })),
+    items: (() => {
+      const pics = Array.from({ length: count }, (_, i) => ({ id: UUID(count - i), kind: 'image', title: (o.titles || {})[count - i] !== undefined ? o.titles[count - i] : 'Pic ' + (count - i) }));
+      const clips = Array.from({ length: o.videos }, (_, i) => ({ id: UUID(100 + o.videos - i), kind: 'video', title: 'Clip ' + (o.videos - i) }));
+      const all = o.videoAt != null ? pics.slice(0, o.videoAt).concat(clips, pics.slice(o.videoAt)) : clips.concat(pics);   // newest first
+      return all.map((item, i) => Object.assign(item, { top: Math.floor(i / 3) * 200, left: (i % 3) * 300 }));
+    })(),
     scan: async () => ({ ok: true, structured: true, items: clone(flow.items), name: o.name || 'My Project', path: flow.path, census: {} }),
     state: async () => ({ visible: flow.visible, path: flow.path, name: 'My Project', busy: '' }),
     notices: async () => flow.noticeList.slice(),
     cancel: async () => { flow.cancelled++; return true; },
     request: async arg => {
-      const offered = clone(o.offered).map(q => Object.assign({ caption: '', disabled: false, upsell: false, credits: 0 }, q));
+      const item = flow.items.find(x => x.id === arg.id) || {};
+      const isVideo = item.kind === 'video';
+      const offered = clone(isVideo ? o.offeredVideo : o.offered).map(q => Object.assign({ caption: '', disabled: false, upsell: false, credits: 0 }, q));
       if (arg.probe) return { ok: true, offered, direct: false };
       const attempt = flow.attempts[arg.id] = (flow.attempts[arg.id] || 0) + 1;
       flow.requests.push({ id: arg.id, quality: arg.quality, at: Date.now(), attempt, maxCredits: arg.maxCredits });
@@ -87,9 +97,12 @@ function makeFlow(count, options) {
       if (what.code) return Object.assign({ ok: false }, what);
       if (what.dialog) return { ok: false, code: 'dialog', text: what.dialog };
       if (what.notice) setTimeout(() => flow.noticeList.push(what.notice), 1500);
-      const hand = extra => downloads.arrive(Object.assign({
-        url: 'blob:https://flow.google.com/' + arg.id, referrer: 'https://flow.google.com/',
-        filename: o.idsInNames ? 'caption_' + arg.id.slice(0, 8) + '_' + arg.quality + '.jpg' : 'download.jpg'
+      const ext = isVideo ? '.mp4' : '.jpg';
+      // a video may come straight from Google's file servers, without a referrer
+      const hand = extra => downloads.arrive(Object.assign(isVideo
+        ? { url: 'https://video-downloads.googleusercontent.com/' + arg.id, mime: 'video/mp4' }
+        : { url: 'blob:https://flow.google.com/' + arg.id, referrer: 'https://flow.google.com/' }, {
+        filename: o.idsInNames ? 'caption_' + arg.id.slice(0, 8) + '_' + arg.quality + ext : 'download' + ext
       }, extra));
       if (what.after != null) setTimeout(() => hand({ interrupt: !!what.interrupt }), what.after);
       if (what.twice) setTimeout(() => hand({}), what.after + 100);   // Flow answers one request with two files

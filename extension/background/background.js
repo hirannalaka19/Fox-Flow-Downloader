@@ -1,21 +1,25 @@
-// FoX Flow Downloader: service worker. Saves the pictures of the Flow project that is open in
-// a tab, at the quality the user picked, by pressing Flow's own "⋮ → Download → quality" for one
-// picture at a time and naming the file Flow hands to the browser.
+// FoX Flow Downloader: service worker. Saves the pictures and videos of the Flow project that is
+// open in a tab, at the sizes the user picked, by pressing Flow's own "⋮ → Download → size" for
+// one item at a time and naming the file Flow hands to the browser.
 //
 // FoX does not generate anything, sends no prompts, calls no Flow server and needs no debugger.
 /* global FOX_NAMING, FOX_CLAIM */
 'use strict';
 importScripts('../shared/naming.js', 'claim.js');
 
-const BUILD = 'downloader-v203';
+const BUILD = 'downloader-v210';
 const naming = self.FOX_NAMING;
 
 const CFG = Object.freeze({
-  GAP_ORIGINAL_MS: 1500,            // between two 1K files (the original, no upscale)
-  // Between two upscaled files (2K / 4K), start to start. Every upscale is a request to Flow's
-  // servers: on 2026-12-04, 14 of them in 4 minutes ended with Flow no longer delivering.
+  GAP_ORIGINAL_MS: 1500,            // between two originals (1K picture, 720p video)
+  // Between two upscaled files (2K / 4K pictures, 1080p / 4K videos), start to start. Every upscale
+  // is a request to Flow's servers: on 2026-12-04, 14 of them in 4 minutes ended with Flow no
+  // longer delivering.
   GAP_UPSCALE_MS: 45000,
-  TIMEOUT_MS: Object.freeze({ '1K': 60000, '2K': 150000, '4K': 240000, '8K': 360000 }),
+  // How long a file may take to arrive. Flow makes an upscaled video before it hands it over, which
+  // can take minutes.
+  TIMEOUT_MS: Object.freeze({ image: Object.freeze({ '1K': 60000, '2K': 150000, '4K': 240000, '8K': 360000 }),
+                              video: Object.freeze({ '270p': 240000, '720p': 180000, '1080p': 600000, '4K': 900000 }) }),
   REST_MS: 30 * 60000,              // after Flow stopped delivering upscaled files
   LATE_MS: 10 * 60000,              // a file that comes after FoX gave up waiting is still named
   QUARANTINE_MS: 60000,             // after a repeated request: time for a second copy to show up
@@ -26,7 +30,12 @@ const CFG = Object.freeze({
 });
 const NOTICE_ERROR_RE = /fail|error|couldn.t|could not|unable|went wrong|not enough|insufficient|limit|unusual|try again|başarısız|hata/i;
 const NOTICE_STOP_RE = /unusual activity|too many|rate limit|quota|limit reached|not enough credit|insufficient credit|out of credits/i;
-const PLAN_NOTE = { '4K': 'By Google\'s plans (Nov 2026) 4K needs the Ultra plan.', '2K': 'By Google\'s plans (Nov 2026) 2K needs a paid plan.' };
+const PLAN_NOTE = { 'image:4K': 'By Google\'s plans (Nov 2026) 4K pictures need the Ultra plan.', 'image:2K': 'By Google\'s plans (Nov 2026) 2K needs a paid plan.',
+                    'video:4K': 'By Google\'s plans (Nov 2026) 4K videos need the Ultra plan.', 'video:1080p': 'By Google\'s plans (Nov 2026) 1080p needs a paid plan.' };
+const KINDS = Object.freeze({ image: { one: 'picture', many: 'pictures' }, video: { one: 'video', many: 'videos' } });
+const kindOf = item => (item && item.kind === 'video' ? 'video' : 'image');
+const word = (kind, n) => (n === 1 ? KINDS[kind].one : KINDS[kind].many);
+const timeoutFor = item => CFG.TIMEOUT_MS[kindOf(item)][item.quality] || 300000;
 const ACTIVE = ['checking', 'running'];
 const PACE_KEY = 'fx.pace';
 const VIEW_KEY = 'fx.view';
@@ -47,7 +56,7 @@ let view = freshView();
 let lastKeptStatus = '';
 
 function freshView() {
-  return { build: BUILD, status: 'idle', message: '', project: '', scan: null, quality: '', folder: '',
+  return { build: BUILD, status: 'idle', message: '', project: '', scan: null, quality: '', videoQuality: '', kinds: '', folder: '',
            total: 0, saved: 0, skipped: 0, failed: 0, current: null, wait: null, failures: [], log: [],
            startedAt: 0, finishedAt: 0 };
 }
@@ -78,7 +87,7 @@ const ready = (async () => {
     view = Object.assign(freshView(), old);
     if (ACTIVE.includes(old.status)) {
       view = Object.assign({}, view, { status: 'stopped', current: null, wait: null, finishedAt: Date.now(),
-        message: 'The browser restarted FoX in the middle of the run. Press Download again: saved pictures are skipped.' });
+        message: 'The browser restarted FoX in the middle of the run. Press Download again: saved files are skipped.' });
     }
   } catch (_) {}
 })();
@@ -137,45 +146,66 @@ async function readProject(tabId) {
     throw new UserError(found && found.code === 'busy' ? 'FoX is still busy on the Flow page. Try again in a moment.'
                                                        : 'FoX could not read the Flow page. Refresh the Flow tab (F5) and try again.');
   }
-  // Flow shows the newest picture first; numbers follow the order the pictures were made in.
-  const items = found.items.slice().reverse().map((item, i) => Object.assign({}, item, { number: i + 1 }));
+  // Flow shows the newest first; numbers follow the order things were made in, counted separately
+  // for pictures and videos (adding a video never renumbers the pictures).
+  const counted = { image: 0, video: 0 };
+  const items = found.items.slice().reverse().map(item => {
+    const kind = kindOf(item);
+    counted[kind]++;
+    return Object.assign({}, item, { kind, number: counted[kind] });
+  });
   const projectId = naming.projectIdFromUrl(tab.url);
   const scan = { tabId, projectId, path: found.path, name: found.name || 'Flow ' + projectId.slice(0, 8),
-                 structured: found.structured, items, offered: [], direct: false, at: Date.now(), census: found.census };
+                 structured: found.structured, items, offered: [], direct: false, offeredVideo: [], directVideo: false,
+                 at: Date.now(), census: found.census };
   await readSizes(scan);
   return scan;
 }
 
-// Which sizes does Flow offer here? Read from the menu of one picture, without downloading. The
-// newest picture may be one without a Download (an upload, a character): up to 3 are tried.
+// Which sizes does Flow offer here? Read from the menu of one picture and one video, without
+// downloading. The newest one may have no Download (an upload, a character): up to 3 are tried.
+// Pictures: scan.offered / direct / probeProblem. Videos: the same names ending in "Video".
 async function readSizes(scan) {
-  const items = scan.items;
-  const picks = [items[items.length - 1], items[items.length - 2], items[0]].filter((item, i, all) => item && all.indexOf(item) === i);
   const tried = [];
   const keepDiag = () => chrome.storage.local.set({ [DIAG_KEY]: { at: Date.now(), build: BUILD, path: scan.path, structured: scan.structured,
-                                                                  pictures: items.length, census: scan.census, tried } }).catch(() => {});
-  if (!picks.length) await keepDiag();
-  for (const pick of picks) {
-    const probe = await pageCall(scan.tabId, 'request', { id: pick.id, top: pick.top, structured: scan.structured, probe: true });
-    tried.push({ title: pick.title, ok: !!(probe && probe.ok), code: (probe && probe.code) || '', seen: (probe && probe.seen) || '',
-                 offered: (probe && probe.offered) || [], detail: (probe && probe.detail) || null });
-    await keepDiag();
-    if (probe && probe.ok && (probe.offered || []).length) {
-      scan.offered = probe.offered; scan.direct = false; scan.probeProblem = '';
-      return;
+                                                                  pictures: scan.items.filter(i => i.kind === 'image').length,
+                                                                  videos: scan.items.filter(i => i.kind === 'video').length,
+                                                                  census: scan.census, tried } }).catch(() => {});
+  await keepDiag();
+  for (const kind of ['image', 'video']) {
+    const own = scan.items.filter(item => item.kind === kind);
+    const end = kind === 'video' ? 'Video' : '';
+    const picks = [own[own.length - 1], own[own.length - 2], own[0]].filter((item, i, all) => item && all.indexOf(item) === i);
+    for (const pick of picks) {
+      const probe = await pageCall(scan.tabId, 'request', { id: pick.id, top: pick.top, structured: scan.structured, probe: true });
+      tried.push({ kind, title: pick.title, ok: !!(probe && probe.ok), code: (probe && probe.code) || '', seen: (probe && probe.seen) || '',
+                   offered: (probe && probe.offered) || [], detail: (probe && probe.detail) || null });
+      await keepDiag();
+      if (probe && probe.ok && (probe.offered || []).length) {
+        scan['offered' + end] = probe.offered; scan['direct' + end] = false; scan['probeProblem' + end] = '';
+        break;
+      }
+      scan['direct' + end] = !!(probe && probe.ok);
+      scan['probeProblem' + end] = !probe ? 'no answer from the page' : probe.ok ? 'Flow\'s Download showed no list of sizes' : probe.code + (probe.seen ? ' — ' + probe.seen : '');
     }
-    scan.direct = !!(probe && probe.ok);
-    scan.probeProblem = !probe ? 'no answer from the page' : probe.ok ? 'Flow\'s Download showed no list of sizes' : probe.code + (probe.seen ? ' — ' + probe.seen : '');
   }
 }
 
 function scanSummary(scan) {
   const titled = scan.items.filter(item => item.title).length;
-  const sample = scan.items.slice(0, 3).concat(scan.items.length > 3 ? scan.items.slice(-1) : [])
-    .map(item => ({ number: item.number, title: item.title }));
-  return { count: scan.items.length, titled, sample, offered: scan.offered, direct: scan.direct,
-           probeProblem: scan.probeProblem || '', structured: scan.structured, at: scan.at };
+  const pick = list => list.slice(0, 3).concat(list.length > 3 ? list.slice(-1) : [])
+    .map(item => ({ number: item.number, title: item.title, kind: item.kind }));
+  const images = scan.items.filter(item => item.kind === 'image');
+  const videos = scan.items.filter(item => item.kind === 'video');
+  return { count: scan.items.length, images: images.length, videos: videos.length, titled,
+           sample: pick(images), sampleVideo: pick(videos),
+           offered: scan.offered, direct: scan.direct, probeProblem: scan.probeProblem || '',
+           offeredVideo: scan.offeredVideo || [], directVideo: !!scan.directVideo, probeProblemVideo: scan.probeProblemVideo || '',
+           structured: scan.structured, at: scan.at };
 }
+
+const offerText = (offered, problem) => (offered || []).map(q => q.label + (q.disabled || q.upsell ? ' (greyed out)' : '') + (q.credits ? ' (' + q.credits + ' credits)' : '')).join(', ') ||
+                                        'COULD NOT BE READ: ' + (problem || '?');
 
 async function handleCheck(msg) {
   await ready;
@@ -184,14 +214,16 @@ async function handleCheck(msg) {
   try {
     lastScan = await scanProject(msg.tabId);
     const s = scanSummary(lastScan);
-    log('info', 'Checked "' + lastScan.name + '": ' + s.count + ' pictures (' + s.titled + ' with a title) | ' +
-                (lastScan.structured ? 'ids from Flow' : 'ids from addresses') + ' | Flow offers: ' +
-                (s.offered.map(q => q.label + (q.disabled || q.upsell ? ' (greyed out)' : '') + (q.credits ? ' (' + q.credits + ' credits)' : '')).join(', ') ||
-                 'COULD NOT BE READ: ' + (lastScan.probeProblem || '?')) +
+    log('info', 'Checked "' + lastScan.name + '": ' + s.images + ' pictures, ' + s.videos + ' videos (' + s.titled + ' with a title) | ' +
+                (lastScan.structured ? 'ids from Flow' : 'ids from addresses') +
+                (s.images ? ' | pictures: ' + offerText(s.offered, s.probeProblem) : '') +
+                (s.videos ? ' | videos: ' + offerText(s.offeredVideo, s.probeProblemVideo) : '') +
                 ' | ' + JSON.stringify(lastScan.census) + ' | ' + BUILD);
+    const unread = [s.images && !s.offered.length ? 'pictures (only 1K can be tried: ' + s.probeProblem + ')' : '',
+                    s.videos && !s.offeredVideo.length ? 'videos (only 720p can be tried: ' + s.probeProblemVideo + ')' : ''].filter(Boolean);
     setView({ status: 'idle', project: lastScan.name, scan: s,
-              message: !s.count ? 'FoX found no pictures in this project. Scroll the Flow page to your pictures and press Check again.'
-                     : s.offered.length ? '' : 'FoX found the pictures but could not read Flow\'s Download menu, so only 1K can be tried. Copy the Log and send it. (' + s.probeProblem + ')' });
+              message: !s.count ? 'FoX found no pictures or videos in this project. Scroll the Flow page to them and press Check again.'
+                     : unread.length ? 'FoX could not read Flow\'s Download menu for ' + unread.join(' and ') + '. Copy the Log and send it.' : '' });
     return { ok: true };
   } catch (e) {
     const text = e instanceof UserError ? e.message : 'FoX could not read the Flow page: ' + String((e && e.message) || e);
@@ -233,12 +265,12 @@ async function loadSaved(projectId) {
 
 // 'folder' = the file is in the folder the user showed; 'memory' = FoX saved it before; '' = not saved.
 async function savedHow(r, item) {
-  if (naming.inFolder(r.haveKeys, [item.name, r.otherNames[item.id]])) return 'folder';
+  if (naming.inFolder(r.haveKeys, [item.name, r.otherNames[item.id]], item.kind)) return 'folder';
   return r.skipSaved && await isSaved(r, item) ? 'memory' : '';
 }
 
 async function isSaved(r, item) {
-  const record = (r.savedMap[item.id] || {})[r.quality];
+  const record = (r.savedMap[item.id] || {})[item.quality];
   if (!record) return false;
   if (record.downloadId == null) return true;
   try {
@@ -249,7 +281,7 @@ async function isSaved(r, item) {
 }
 
 async function rememberSaved(r, item, file) {
-  const forItem = Object.assign({}, r.savedMap[item.id], { [r.quality]: { file: file.path, downloadId: file.downloadId, at: Date.now() } });
+  const forItem = Object.assign({}, r.savedMap[item.id], { [item.quality]: { file: file.path, downloadId: file.downloadId, at: Date.now() } });
   r.savedMap = Object.assign({}, r.savedMap, { [item.id]: forItem });
   const landed = slashed(file.path), want = slashed(file.want);
   const root = want && landed.toLowerCase().endsWith('/' + want.toLowerCase()) ? landed.slice(0, landed.length - want.length - 1) : '';
@@ -303,16 +335,17 @@ async function handleResolveFolder(msg) {
   return { ok: true, rel: dir.slice(root.length + 1) };
 }
 
-// ── one picture ──────────────────────────────────────────────────────────────────────────
-function menuVerdict(res, quality) {
+// ── one picture or video ─────────────────────────────────────────────────────────────────
+function menuVerdict(res, item) {
   const code = res ? res.code : 'no-answer';
-  if (code === 'gone') return { failed: 'this picture is not in the project any more' };
-  if (code === 'not-offered') return { failed: 'Flow does not offer ' + quality + ' for this picture' };
-  if (code === 'not-available') return { fatal: quality + ' is greyed out in Flow\'s menu: your Flow plan does not include it. ' + (PLAN_NOTE[quality] || '') };
+  const quality = item.quality, it = KINDS[kindOf(item)].one, key = kindOf(item) + ':' + quality;
+  if (code === 'gone') return { failed: 'this ' + it + ' is not in the project any more' };
+  if (code === 'not-offered') return { failed: 'Flow does not offer ' + quality + ' for this ' + it };
+  if (code === 'not-available') return { fatal: quality + ' is greyed out in Flow\'s menu for ' + KINDS[kindOf(item)].many + ': your Flow plan does not include it. ' + (PLAN_NOTE[key] || '') };
   if (code === 'dialog') return { fatal: 'Flow asked a question instead of downloading: "' + (res.text || '') + '". FoX never answers such a question. Close it in Flow.' };
-  if (code === 'credits') return { fatal: 'Flow says ' + quality + ' costs ' + res.credits + ' credits for this picture, more than you agreed to. FoX pressed nothing. Press Download again to be asked.' };
-  if (code === 'download-disabled') return { failed: 'Flow does not allow downloading this picture' };
-  if (code === 'no-download-item') return { failed: 'Flow\'s menu has no Download for this picture' + (res.seen ? ' (' + res.seen + ')' : '') };
+  if (code === 'credits') return { fatal: 'Flow says ' + quality + ' costs ' + res.credits + ' credits for this ' + it + ', more than you agreed to. FoX pressed nothing. Press Download again to be asked.' };
+  if (code === 'download-disabled') return { failed: 'Flow does not allow downloading this ' + it };
+  if (code === 'no-download-item') return { failed: 'Flow\'s menu has no Download for this ' + it + (res.seen ? ' (' + res.seen + ')' : '') };
   return { failed: 'Flow\'s menu did not open (' + code + (res && res.seen ? ' — ' + res.seen : '') + ')', retry: true };
 }
 
@@ -339,18 +372,19 @@ async function stampRequest(upscale) {
 
 // Returns { saved, path, downloadId } | { failed } | { fatal } | { stopped }.
 async function downloadItem(r, item) {
-  const upscale = naming.isUpscale(r.quality);
-  const timeoutMs = CFG.TIMEOUT_MS[r.quality] || 120000;
+  const upscale = naming.isUpscale(item.quality);
+  const timeoutMs = timeoutFor(item);
   for (let attempt = 1; attempt <= 2; attempt++) {
     if (r.stop) { FOX_CLAIM.disarm(); return { stopped: true }; }   // also after the pause before a second try
     const noticesBefore = await noticesOf(r.tabId);
     FOX_CLAIM.arm(item);
     await stampRequest(upscale);
     setView({ current: { name: item.name, phase: attempt === 1 ? 'asking' : 'asking again', since: Date.now() } });
-    const res = await pageCall(r.tabId, 'request', { id: item.id, top: item.top, quality: r.quality, structured: r.structured, maxCredits: r.maxCredits });
+    const res = await pageCall(r.tabId, 'request', { id: item.id, top: item.top, quality: item.quality, structured: r.structured,
+                                                      maxCredits: r.maxCredits[kindOf(item)] || 0 });
     if (!res || !res.ok) {
       FOX_CLAIM.disarm();
-      const verdict = menuVerdict(res, r.quality);
+      const verdict = menuVerdict(res, item);
       if (verdict.retry && attempt === 1) { await sleepAlive(1500); continue; }
       return verdict;
     }
@@ -376,11 +410,11 @@ async function downloadItem(r, item) {
       await sleepAlive(4000);
       continue;
     }
-    if (attempt === 1) log('warn', item.name + ': the ' + r.quality + ' file did not arrive in ' + Math.round(timeoutMs / 1000) + ' s. Asking once more.');
+    if (attempt === 1) log('warn', item.name + ': the ' + item.quality + ' ' + KINDS[kindOf(item)].one + ' did not arrive in ' + Math.round(timeoutMs / 1000) + ' s. Asking once more.');
   }
   FOX_CLAIM.disarm(item, CFG.LATE_MS);
   if (!FOX_CLAIM.sawIds()) r.holdUntil = Date.now() + CFG.QUARANTINE_MS;
-  return { failed: 'Flow did not deliver the ' + r.quality + ' file', rest: upscale };
+  return { failed: 'Flow did not deliver the ' + item.quality + ' ' + KINDS[kindOf(item)].one, rest: upscale };
 }
 
 // ── the run ──────────────────────────────────────────────────────────────────────────────
@@ -391,18 +425,18 @@ function setWait(why, until) {
 
 // Waits for everything that must pass before the next request: a rest after a warning, the gap
 // between requests, and the Flow tab being visible. false = the run must end.
-async function waitUntilAllowed(r) {
+async function waitUntilAllowed(r, item) {
   for (;;) {
     if (r.stop) return false;
     const now = Date.now();
     if (pace.restUntil > now) { setWait('rest', pace.restUntil); await sleepAlive(1000); continue; }
-    const upscale = naming.isUpscale(r.quality);
+    const upscale = naming.isUpscale(item.quality);
     const gap = naming.gapWaitMs(upscale ? pace.lastUpscaleAt : pace.lastOriginalAt, now,
                                  upscale ? CFG.GAP_UPSCALE_MS : CFG.GAP_ORIGINAL_MS);
     const hold = Math.max(gap, (r.holdUntil || 0) - now);
     if (hold > 0) { setWait('gap', now + hold); await sleepAlive(Math.min(hold, 1000)); continue; }
     const page = await pageCall(r.tabId, 'state');
-    if (!page || page.path !== r.path) { r.fatal = 'The Flow tab now shows another page. Open the project again and press Download: saved pictures are skipped.'; return false; }
+    if (!page || page.path !== r.path) { r.fatal = 'The Flow tab now shows another page. Open the project again and press Download: saved files are skipped.'; return false; }
     if (!page.visible) { setWait('hidden', 0); await sleepAlive(1500); continue; }
     setWait('', 0);
     return true;
@@ -416,9 +450,9 @@ async function adoptLateFiles(r) {
     if (!got || !got.ok) continue;
     r.failures = r.failures.filter(f => f !== failure);
     r.saved++;
-    await rememberSaved(r, failure, got);
+    await rememberSaved(r, r.items.find(item => item.id === failure.id) || failure, got);   // the item knows its size
     log(got.guessed ? 'warn' : 'ok', failure.name + ' arrived late and was saved.' +
-        (got.guessed ? ' Flow gave the file no id, so FoX had to guess: open it and the pictures around it to check the names.' : ''));
+        (got.guessed ? ' Flow gave the file no id, so FoX had to guess: open it and the files around it to check the names.' : ''));
   }
   setView({ saved: r.saved, failed: r.failures.length, failures: r.failures.map(f => ({ name: f.name, why: f.why })) });
 }
@@ -427,7 +461,7 @@ async function applyOutcome(r, item, outcome) {
   if (outcome.saved) {
     r.saved++; r.failsInARow = 0;
     await rememberSaved(r, item, outcome);
-    log('ok', item.name + ' saved (' + r.quality + ')');
+    log('ok', item.name + ' saved (' + item.quality + ')');
   } else if (outcome.failed) {
     r.failsInARow++;
     r.failures = r.failures.concat([{ id: item.id, name: item.name, why: outcome.failed }]);
@@ -439,7 +473,7 @@ async function applyOutcome(r, item, outcome) {
     log('warn', 'Flow stopped delivering upscaled files. FoX asks for nothing for ' + Math.round(CFG.REST_MS / 60000) + ' minutes, then goes on by itself.');
   }
   if (outcome.fatal) r.fatal = outcome.fatal;
-  else if (r.failsInARow >= CFG.MAX_FAILS_IN_A_ROW) r.fatal = CFG.MAX_FAILS_IN_A_ROW + ' pictures in a row could not be downloaded. FoX stopped; nothing more was asked from Flow.';
+  else if (r.failsInARow >= CFG.MAX_FAILS_IN_A_ROW) r.fatal = CFG.MAX_FAILS_IN_A_ROW + ' files in a row could not be downloaded. FoX stopped; nothing more was asked from Flow.';
   setView({ saved: r.saved, skipped: r.skipped, failed: r.failures.length,
             failures: r.failures.map(f => ({ name: f.name, why: f.why })) });
 }
@@ -451,14 +485,14 @@ async function runLoop(r) {
     for (const item of r.items) {
       if (r.stop || r.fatal) break;
       if (await savedHow(r, item)) { r.skipped++; setView({ skipped: r.skipped }); continue; }
-      if (!(await waitUntilAllowed(r))) break;
+      if (!(await waitUntilAllowed(r, item))) break;
       const outcome = await downloadItem(r, item);
       if (outcome.stopped) break;
       await applyOutcome(r, item, outcome);
       await adoptLateFiles(r);
     }
   } catch (e) {
-    r.fatal = r.fatal || 'FoX lost the Flow tab (' + String((e && e.message) || e).slice(0, 120) + '). Open the project and press Download again: saved pictures are skipped.';
+    r.fatal = r.fatal || 'FoX lost the Flow tab (' + String((e && e.message) || e).slice(0, 120) + '). Open the project and press Download again: saved files are skipped.';
   } finally {
     await adoptLateFiles(r).catch(() => {});
     FOX_CLAIM.end();
@@ -472,7 +506,9 @@ function finishRun(r) {
   const counts = r.saved + ' saved' + (r.skipped ? ', ' + r.skipped + ' already saved before' : '') +
                  (r.failures.length ? ', ' + r.failures.length + ' failed' : '') + (left > 0 ? ', ' + left + ' not tried' : '');
   const status = r.fatal ? 'error' : r.stop ? 'stopped' : 'done';
-  const message = (r.fatal ? r.fatal + ' ' : r.stop ? 'Stopped. ' : 'Finished. ') + counts + '. Folder: Downloads/' + r.folder;
+  const folders = [...new Set(r.items.map(item => item.folder))];
+  const where = folders.length > 1 ? 'Folders: ' + folders.map(f => 'Downloads/' + f).join(' and ') : 'Folder: Downloads/' + (folders[0] || r.folder);
+  const message = (r.fatal ? r.fatal + ' ' : r.stop ? 'Stopped. ' : 'Finished. ') + counts + '. ' + where;
   run = null;
   log(r.fatal ? 'error' : 'info', message);
   setView({ status, message, current: null, wait: null, finishedAt: Date.now() });
@@ -486,18 +522,28 @@ function safeFolder(rel) {
   return parts.length && !parts.includes('..') ? parts.join('/') : '';
 }
 
-function qualityProblem(scan, quality) {
-  if (!scan.offered.length || scan.direct) {
-    // Flow's list of sizes could not be read. 1K is the picture itself, so it is safe to try picture
-    // by picture. An upscale may cost credits or may not exist: FoX does not ask for one blindly.
-    return naming.isUpscale(quality) ? 'FoX could not read which sizes Flow offers in this project, so it will not ask for ' + quality +
-                                       ' blindly. Press "Check this project" again, or pick 1K. (What FoX saw: ' + (scan.probeProblem || 'nothing') + ')' : '';
+const offeredFor = (scan, kind) => (kind === 'video' ? scan.offeredVideo || [] : scan.offered || []);
+
+function qualityProblem(scan, quality, kind) {
+  const offered = offeredFor(scan, kind);
+  const direct = kind === 'video' ? scan.directVideo : scan.direct;
+  const many = KINDS[kind].many, original = kind === 'video' ? '720p' : '1K';
+  if (!offered.length || direct) {
+    // Flow's list of sizes could not be read. The original (1K picture, 720p video) is the file
+    // itself, so it is safe to try one by one. An upscale may cost credits or may not exist: FoX
+    // does not ask for one blindly.
+    return naming.isUpscale(quality) ? 'FoX could not read which sizes Flow offers for ' + many + ' in this project, so it will not ask for ' + quality +
+                                       ' blindly. Press "Check this project" again, or pick ' + original + '. (What FoX saw: ' +
+                                       ((kind === 'video' ? scan.probeProblemVideo : scan.probeProblem) || 'nothing') + ')' : '';
   }
-  const offer = scan.offered.find(q => q.label === quality);
-  if (!offer) return 'Flow does not offer ' + quality + ' here. It offers: ' + scan.offered.map(q => q.label).join(', ') + '.';
-  if (offer.disabled || offer.upsell) return quality + ' is greyed out in Flow\'s menu: your Flow plan does not include it. ' + (PLAN_NOTE[quality] || '');
+  const offer = offered.find(q => q.label === quality);
+  if (!offer) return 'Flow does not offer ' + quality + ' for ' + many + ' here. It offers: ' + offered.map(q => q.label).join(', ') + '.';
+  if (offer.disabled || offer.upsell) return quality + ' is greyed out in Flow\'s menu for ' + many + ': your Flow plan does not include it. ' + (PLAN_NOTE[kind + ':' + quality] || '');
   return '';
 }
+
+// "image" | "video" | "both" → the kinds to download.
+const kindsOf = value => (value === 'video' ? ['video'] : value === 'both' ? ['image', 'video'] : ['image']);
 
 async function handleStart(msg) {
   await ready;
@@ -507,8 +553,10 @@ async function handleStart(msg) {
 }
 
 async function prepareAndStart(msg) {
-  const quality = naming.qualityLabel(msg.quality);
-  if (!quality) return { ok: false, error: 'Pick a quality first.' };
+  const wanted = kindsOf(msg.kinds);
+  const qualityOf = { image: naming.qualityLabel(msg.quality), video: naming.qualityLabel(msg.videoQuality) };
+  if (wanted.includes('image') && !/K$/.test(qualityOf.image)) return { ok: false, error: 'Pick a size for the pictures first.' };
+  if (wanted.includes('video') && !qualityOf.video) return { ok: false, error: 'Pick a size for the videos first.' };
   try {
     const fresh = lastScan && lastScan.tabId === msg.tabId && Date.now() - lastScan.at < CFG.SCAN_FRESH_MS;
     if (!fresh) {
@@ -522,29 +570,54 @@ async function prepareAndStart(msg) {
     return { ok: false, error: text };
   }
   const scan = lastScan;
-  if (!scan.items.length) return { ok: false, error: 'FoX found no pictures in this project.' };
-  const problem = qualityProblem(scan, quality);
-  if (problem) { setView({ message: problem }); return { ok: false, error: problem }; }
+  const kinds = wanted.filter(kind => scan.items.some(item => item.kind === kind));
+  if (!kinds.length) {
+    const none = wanted.length > 1 ? 'no pictures or videos' : 'no ' + KINDS[wanted[0]].many;
+    return { ok: false, error: 'FoX found ' + none + ' in this project.' };
+  }
+  for (const kind of kinds) {
+    const problem = qualityProblem(scan, qualityOf[kind], kind);
+    if (problem) { setView({ message: problem }); return { ok: false, error: problem }; }
+  }
   const newest = Math.max(0, Math.floor(Number(msg.newest) || 0));
-  const chosen = newest ? scan.items.slice(-newest) : scan.items;
-  const offer = scan.offered.find(q => q.label === quality);
-  if (offer && offer.credits > 0 && !msg.creditsOk) return { ok: false, code: 'credits', credits: offer.credits, count: chosen.length };
+  const ofKinds = scan.items.filter(item => kinds.includes(item.kind));
+  const chosen = newest ? ofKinds.slice(-newest) : ofKinds;
+  // a size with a price written on it needs the user's yes first, with the total
+  const priced = kinds.map(kind => {
+    const offer = offeredFor(scan, kind).find(q => q.label === qualityOf[kind]);
+    return { kind, quality: qualityOf[kind], credits: offer ? offer.credits : 0, count: chosen.filter(item => item.kind === kind).length };
+  }).filter(line => line.credits > 0 && line.count > 0);
+  if (priced.length && !msg.creditsOk) {
+    return { ok: false, code: 'credits', lines: priced, total: priced.reduce((sum, line) => sum + line.credits * line.count, 0),
+             credits: priced[0].credits, count: priced[0].count };
+  }
 
   const mode = msg.naming === 'number' ? 'number' : 'title';
-  const items = naming.buildNames(chosen, mode, scan.items.length);
-  const otherNames = {};   // the same pictures under the other naming style (for the user's folder)
-  for (const item of naming.buildNames(chosen, mode === 'number' ? 'title' : 'number', scan.items.length)) otherNames[item.id] = item.name;
+  const haveFolder = safeFolder(msg.haveFolder);
+  const named = new Map(), otherNames = {};
+  for (const kind of kinds) {
+    const own = chosen.filter(item => item.kind === kind);
+    const total = scan.items.filter(item => item.kind === kind).length;
+    const folder = haveFolder || defaultFolder(scan.name, qualityOf[kind]);
+    for (const item of naming.buildNames(own, mode, total)) named.set(item.id, Object.assign({}, item, { quality: qualityOf[kind], folder }));
+    // the same files under the other naming style (to recognise them in the user's folder)
+    for (const item of naming.buildNames(own, mode === 'number' ? 'title' : 'number', total)) otherNames[item.id] = item.name;
+  }
+  const items = chosen.map(item => named.get(item.id));   // in the order Flow made them
   const haveKeys = new Set(Array.isArray(msg.haveKeys) ? msg.haveKeys.map(k => String(k).toLowerCase()) : []);
-  const folder = safeFolder(msg.haveFolder) || defaultFolder(scan.name, quality);
+  const folders = [...new Set(items.map(item => item.folder))];
   const savedMap = await loadSaved(scan.projectId);
-  run = { tabId: msg.tabId, projectId: scan.projectId, path: scan.path, structured: scan.structured, quality, folder, items,
-          maxCredits: offer && msg.creditsOk ? offer.credits : 0,   // what the user agreed to pay for one picture
+  const maxCredits = {};   // what the user agreed to pay for one file of each kind
+  for (const line of priced) maxCredits[line.kind] = msg.creditsOk ? line.credits : 0;
+  run = { tabId: msg.tabId, projectId: scan.projectId, path: scan.path, structured: scan.structured, folder: folders[0], items, maxCredits,
           skipSaved: msg.skipSaved !== false, savedMap, haveKeys, otherNames,
           saved: 0, skipped: 0, failures: [], failsInARow: 0, stop: false, fatal: '', holdUntil: 0 };
-  setView({ status: 'running', message: '', quality, folder, total: items.length, saved: 0, skipped: 0, failed: 0,
+  const parts = kinds.map(kind => items.filter(item => item.kind === kind).length + ' ' + word(kind, items.filter(item => item.kind === kind).length) + ' at ' + qualityOf[kind]);
+  setView({ status: 'running', message: '', kinds: kinds.length > 1 ? 'both' : kinds[0], quality: kinds.includes('image') ? qualityOf.image : '',
+            videoQuality: kinds.includes('video') ? qualityOf.video : '', folder: folders.join(' · '), total: items.length, saved: 0, skipped: 0, failed: 0,
             failures: [], current: null, wait: null, startedAt: Date.now(), finishedAt: 0 });
-  log('info', 'Download started: ' + items.length + ' pictures at ' + quality + ' → Downloads/' + folder +
-              (haveKeys.size ? ' | your folder has ' + haveKeys.size + ' pictures: the ones with the same name are skipped' : '') + ' | ' + BUILD);
+  log('info', 'Download started: ' + parts.join(' and ') + ' → ' + folders.map(f => 'Downloads/' + f).join(' and ') +
+              (haveKeys.size ? ' | your folder has ' + haveKeys.size + ' files: the ones with the same name are skipped' : '') + ' | ' + BUILD);
   runLoop(run);
   return { ok: true };
 }

@@ -1,10 +1,10 @@
 // FoX Flow Downloader: which browser download is the file FoX just asked Flow for, and what it
-// is called. Flow saves a picture by handing a blob: URL to the browser, so the only way to choose
+// is called. Flow saves a picture (or video) by handing it to the browser, so the only way to choose
 // its folder and name is chrome.downloads.onDeterminingFilename.
 //
 // FoX listens ONLY while a run is going. An extension that keeps this listener all the time
 // gets a say in every download of the browser and breaks the names other extensions give.
-// Every download that is not a picture coming from a Flow page is left exactly as it was.
+// Every download that is not a picture or video coming from Flow is left exactly as it was.
 /* global FOX_NAMING */
 'use strict';
 
@@ -30,20 +30,30 @@ const FOX_CLAIM = (() => {
     try { await chrome.downloads.erase({ id }); } catch (_) {}
   }
 
-  function ownerOf(download) {
+  // A video file never becomes a picture's file, nor the other way round. kind is 'image', 'video'
+  // or 'blank' (a file with neither type nor extension: only a video FoX waits for may explain it).
+  const fits = (item, kind) => (kind === 'blank' ? item.kind === 'video' : (item.kind || 'image') === kind);
+
+  // Who owns this download? `strict`: the file came only from Google's file servers or carries no
+  // type, so it may be the user's own (a Photos picture, a Drive file). Then only the id in its name,
+  // or a VIDEO FoX is waiting for, may claim it; a picture never comes that way from Flow.
+  function ownerOf(download, kind, strict) {
     const base = String(download.filename || '').split(/[\\/]/).pop();
     const named = naming.itemNamedIn(base, items);
-    if (named) { sawIds = true; return named; }
-    if (armed) return armed.item;
-    if (late && Date.now() < late.until) return late.item;
+    if (named && fits(named, kind)) { sawIds = true; return named; }
+    const allowed = item => fits(item, kind) && (!strict || item.kind === 'video');
+    if (armed && allowed(armed.item)) return armed.item;
+    if (late && Date.now() < late.until && allowed(late.item)) return late.item;
     return null;
   }
 
   function onDeterminingFilename(download, suggest) {
-    if (!active || !naming.isFlowImageDownload(download, chrome.runtime.id, pageHostRe)) { suggest(); return; }
-    const item = ownerOf(download);
+    const source = active ? naming.mediaSource(download, chrome.runtime.id, pageHostRe) : '';
+    const kind = source ? naming.mediaKindOf(download) : '';
+    if (!source || !kind) { suggest(); return; }
+    const item = ownerOf(download, kind, source === 'google' || kind === 'blank');
     if (!item) { suggest(); return; }
-    const owner = spareOwner(item);
+    const owner = spareOwner(item, kind);
     if (!owner) {                // already saved (or being saved): this is a duplicate
       suggest();
       dropDownload(download.id);
@@ -56,16 +66,16 @@ const FOX_CLAIM = (() => {
 
   // A picture gets one file. When its file is there (or on its way) and Flow's names carry no id,
   // a further file may belong to the picture that was given up on shortly before: that one gets it.
-  function spareOwner(item) {
+  function spareOwner(item, kind) {
     if (!isTaken(item)) return item;
-    const waiting = late && Date.now() < late.until && late.item.id !== item.id && !isTaken(late.item);
+    const waiting = late && Date.now() < late.until && late.item.id !== item.id && !isTaken(late.item) && fits(late.item, kind);
     return waiting && !sawIds ? late.item : null;
   }
 
   // guessed: the file carried no id and was given to the picture FoX had given up on
   function nameFor(item, download, suggest, guessed) {
     const base = String(download.filename || '').split(/[\\/]/).pop();
-    const want = folder + '/' + item.name + '.' + naming.extensionOf(base, download.mime);
+    const want = (item.folder || folder) + '/' + item.name + '.' + naming.extensionOf(base, download.mime, item.kind);
     byDownload.set(download.id, { item, want, guessed: !!guessed });
     suggest({ filename: want, conflictAction: 'uniquify' });
   }

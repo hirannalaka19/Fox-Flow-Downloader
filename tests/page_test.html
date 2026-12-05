@@ -63,8 +63,11 @@ function buildFlow(opts) {
     const row = Math.floor((n - 1) / COLS), col = (n - 1) % COLS;
     const tile = el('flow-grid-tile-container', { 'aria-label': 'Title ' + (model.total - n + 1), 'data-n': n,
       style: 'position:absolute;left:' + col * 310 + 'px;top:' + row * ROW + 'px;width:300px;height:180px' });
-    const inner = el(o.video.includes(n) ? 'flow-video-tile' : 'flow-image-tile');
-    inner.appendChild(el('img', { 'data-media-id': id, src: PX, alt: 'Generated image', style: 'width:300px;height:170px' }));
+    const isVideo = o.video.includes(n);
+    const inner = el(isVideo ? 'flow-video-tile' : 'flow-image-tile');
+    if (isVideo && o.videoBare) { inner.appendChild(el('video', { style: 'display:block;width:300px;height:170px' })); tile.setAttribute('aria-label', 'Same clip'); }
+    else if (isVideo && o.videoWithoutId) inner.appendChild(el('video', { src: 'https://example.test/media?name=' + id, style: 'display:block;width:300px;height:170px' }));
+    else inner.appendChild(el('img', { 'data-media-id': id, src: PX, alt: 'Generated image', style: 'width:300px;height:170px' }));
     const more = el('button', { 'aria-label': 'More options', 'aria-haspopup': 'menu', style: 'position:absolute;right:4px;top:4px;width:28px;height:28px' }, icon('more_vert'));
     more.addEventListener('click', () => {
       const download = menuItem(icon('download') + '<span class="label">Download</span>',
@@ -72,7 +75,7 @@ function buildFlow(opts) {
                       o.looksDisabled || o.dead ? { 'aria-disabled': 'true' } : {}), () => {
         if (o.dead) return;   // really disabled: nothing happens
         if (o.direct) { clicked.push({ id, q: 'direct' }); closeOverlay(); return; }
-        openPanel(download, o.qualities.map(([label, caption, off, extra, realOff]) =>
+        openPanel(download, (isVideo && o.videoQualities ? o.videoQualities : o.qualities).map(([label, caption, off, extra, realOff]) =>
           menuItem('<span class="label">' + label + '</span><span class="caption">' + caption + '</span>' + (off ? '<a href="https://one.google.com/x">Upgrade</a>' : '') + (extra || ''),
                    realOff ? { disabled: 'true', tabindex: '-1' } : off ? { 'aria-disabled': 'true', class: 'mat-mdc-menu-item-disabled' } : {}, () => {
             clicked.push({ id, q: label });
@@ -110,6 +113,7 @@ const stop = model => clearInterval(model.timer);
 (async () => {
   try {
     // ── finding the pictures ──
+    let r = null;
     let m = buildFlow({ count: 9 });
     let scan = await page.scan();
     T('scan: 9 pictures, newest first, with Flow\'s ids and titles',
@@ -129,16 +133,42 @@ const stop = model => clearInterval(model.timer);
     T('scan: older pictures that Flow loads only at the bottom are found too (12 + 6)', scan.items.length === 18, scan.items.length);
     stop(m);
 
-    m = buildFlow({ count: 6, video: [2] });
+    m = buildFlow({ count: 6, video: [2], videoQualities: [['270p', 'GIF'], ['720p', 'Original'], ['1080p', 'Upscaled'], ['4K', 'Upscaled', 'off']] });
     scan = await page.scan();
-    T('scan: videos are left out', scan.items.length === 5 && !scan.items.some(i => i.id === UUID(5)), scan.items.map(i => i.id));
+    const vid = scan.items.find(i => i.id === UUID(5));
+    T('scan: a video card is found as a video, the pictures as pictures', scan.items.length === 6 && vid && vid.kind === 'video' &&
+      scan.items.filter(i => i.kind === 'image').length === 5, scan.items.map(i => i.kind));
+    r = await page.request({ id: UUID(5), top: vid.top, probe: true });
+    T('probe on a video: 270p GIF, 720p, 1080p and a greyed-out 4K are read; nothing is downloaded',
+      r.ok && r.offered.map(q => q.label + (q.disabled ? '-' : '')).join() === '270p,720p,1080p,4K-' && r.offered[0].caption === 'GIF' && clicked.length === 0, [r.offered, clicked]);
+    r = await page.request({ id: UUID(5), top: vid.top, quality: '1080p' });
+    T('request 1080p for a video presses exactly that size', r.ok && r.label === '1080p' && JSON.stringify(clicked) === JSON.stringify([{ id: UUID(5), q: '1080p' }]), [r, clicked]);
+    clicked = [];
+    r = await page.request({ id: UUID(5), top: vid.top, quality: '4K' });
+    T('a greyed-out video size is not pressed', !r.ok && r.code === 'not-available' && clicked.length === 0, r);
+    stop(m);
+
+    // two video cards with the same title and no id anywhere: still two videos, each pressed on its own card
+    m = buildFlow({ count: 3, video: [1, 2], videoBare: true, videoQualities: [['720p', 'Original'], ['1080p', 'Upscaled']] });
+    scan = await page.scan();
+    const bare = scan.items.filter(i => i.kind === 'video');
+    T('two video cards known only by the same title stay two videos', bare.length === 2 && bare[0].id !== bare[1].id && bare.every(v => /^video:Same clip@/.test(v.id)), bare);
+    r = await page.request({ id: bare[1].id, top: bare[1].top, quality: '720p' });
+    T('…and the second one is pressed on its own card', r.ok && clicked.length === 1 && clicked[0].id === UUID(2), [r, clicked]);
+    clicked = [];
+    stop(m);
+
+    // a video card that has no marked still picture, only a <video> whose address names it
+    m = buildFlow({ count: 3, video: [1], videoWithoutId: true });
+    scan = await page.scan();
+    T('a video card without a marked picture: found by the id in its video address', scan.items.length === 3 && scan.items[0].kind === 'video' && scan.items[0].id === UUID(3), scan.items);
     stop(m);
 
     // ── Flow's menu ──
     m = buildFlow({ count: 40, virtual: true });
     scan = await page.scan();
     const old = scan.items[39];   // far down, not drawn now
-    let r = await page.request({ id: old.id, top: old.top, probe: true });
+    r = await page.request({ id: old.id, top: old.top, probe: true });
     T('probe: reads 1K, 2K and a greyed-out 4K, and downloads nothing',
       r.ok && r.offered.map(q => q.label + (q.disabled ? '-' : '') + (q.upsell ? 'u' : '')).join() === '1K,2K,4K-u' && clicked.length === 0, [r, clicked]);
     T('probe: the menu is closed again (Flow\'s menu ignores Escape; its backdrop is pressed)', !document.querySelector('.panel'), document.querySelectorAll('.panel').length);
@@ -232,9 +262,10 @@ const stop = model => clearInterval(model.timer);
       card.appendChild(more); grid.appendChild(card);
     });
     grid.appendChild(el('img', { src: PX + '?name=avatar-small', style: 'position:absolute;left:0;top:300px;width:40px;height:40px' }));
+    grid.appendChild(el('video', { src: 'https://example.test/media?name=player', style: 'position:absolute;left:400px;top:220px;width:320px;height:180px' }));   // a page player, not a card
     stage.appendChild(grid);
     scan = await page.scan();
-    T('older page: pictures are found by size, ids come from their addresses', scan.ok && scan.structured === false && scan.items.map(i => i.id).join() === [UUID(1), UUID(2), UUID(3)].join(), scan.items);
+    T('older page: pictures are found by size, ids come from their addresses; a page player is not an item', scan.ok && scan.structured === false && scan.items.map(i => i.id).join() === [UUID(1), UUID(2), UUID(3)].join(), scan.items);
     r = await page.request({ id: UUID(2), top: scan.items[1].top, quality: '1K', structured: false });
     T('older page: ⋮ → Download (opened by hover) → 1K is pressed for the right picture', r.ok && clicked.length === 1 && clicked[0].id === UUID(2) && /^1K/.test(clicked[0].q), [r, clicked]);
 

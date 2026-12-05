@@ -95,6 +95,9 @@ const logHas = text => view.log.some(e => e.msg.indexOf(text) >= 0);
     await fresh(makeFlow(2, { idsInNames: true, behave: (id, attempt) => (id === UUID(1) ? (attempt === 1 ? { never: true } : { after: 200000 }) : { after: 5000 }) }));
     reply = await go({ quality: '2K' }, 90 * MIN);
     T('H: the late file of picture 1 gets picture 1\'s name and is counted as saved', view.saved === 2 && view.failed === 0 && named().includes('FoX Flow/My Project 2K/Pic 1.jpg') && logHas('arrived late'), [view.saved, view.failed, named()]);
+    flow.requests.length = 0;
+    reply = await go({ quality: '2K' });
+    T('H: …and remembered under its size: the next run asks Flow for nothing', flow.requests.length === 0 && view.skipped === 2, [flow.requests.length, view.skipped, Object.values(store.local['fx.saved.p1'] || {})]);
 
     // H2. picture 1 never came; its file arrives while FoX is already waiting for picture 2
     const lateOne = () => downloads.arrive({ url: 'blob:https://flow.google.com/' + UUID(1), referrer: 'https://flow.google.com/', filename: 'caption_' + UUID(1).slice(0, 8) + '_2K.jpg' });
@@ -262,6 +265,104 @@ const logHas = text => view.log.some(e => e.msg.indexOf(text) >= 0);
     flow.scan = async () => ({ ok: false, code: 'cancelled' });
     reply = await handleCheck({ tabId: 1 });
     T('V: a stopped check says it was stopped', !reply.ok && /stopped/.test(reply.error) && view.status === 'idle', reply);
+
+    // W. videos ──────────────────────────────────────────────────────────────────────────
+    await fresh(makeFlow(4, { videos: 2, behave: () => ({ after: 30000 }) }));
+    reply = await go({ kinds: 'video', videoQuality: '1080p', naming: 'number' });
+    T('W: "Videos" downloads only the videos, numbered on their own, as .mp4, into "<project> 1080p"',
+      reply.ok && JSON.stringify(named()) === JSON.stringify(['FoX Flow/My Project 1080p/01 - Clip 1.mp4', 'FoX Flow/My Project 1080p/02 - Clip 2.mp4']) &&
+      flow.requests.every(r => r.quality === '1080p'), [reply, named(), flow.requests]);
+    T('W: a video that comes straight from Google\'s file servers (no referrer) is still named', view.saved === 2 && view.failed === 0, [view.saved, view.failures]);
+    const vgap = flow.requests[1].at - flow.requests[0].at;
+    T('W: upscaled videos are paced like upscaled pictures (at least 45 s apart)', vgap >= 45000, vgap);
+
+    await fresh(makeFlow(3, { videos: 2, videoAt: 1, behave: () => ({ after: 2000 }) }));
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '720p', naming: 'number' });
+    T('W: "Both": pictures into "<project> 1K", videos into "<project> 720p", each numbered on its own, in the order Flow made them',
+      JSON.stringify(named()) === JSON.stringify(['FoX Flow/My Project 1K/01 - Pic 1.jpg', 'FoX Flow/My Project 1K/02 - Pic 2.jpg',
+                                                  'FoX Flow/My Project 720p/01 - Clip 1.mp4', 'FoX Flow/My Project 720p/02 - Clip 2.mp4',
+                                                  'FoX Flow/My Project 1K/03 - Pic 3.jpg']) && view.saved === 5,
+      named());
+    T('W: the final message names both folders', /Folders: Downloads\/FoX Flow\/My Project 1K and Downloads\/FoX Flow\/My Project 720p/.test(view.message), view.message);
+    flow.requests.length = 0;
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '720p', naming: 'number' });
+    T('W: run again: pictures and videos already saved are all skipped', flow.requests.length === 0 && view.skipped === 5, [flow.requests.length, view.skipped]);
+    reply = await go({ kinds: 'video', videoQuality: '1080p' });
+    T('W: another size of the same videos is a new download', flow.requests.length === 2 && view.saved === 2, [flow.requests.length, view.saved]);
+
+    await fresh(makeFlow(2, { videos: 1 }));
+    reply = await go({ kinds: 'image', quality: '1K', naming: 'number' });
+    T('W: a video in the project does not change the pictures\' numbers', JSON.stringify(named()) === JSON.stringify(['FoX Flow/My Project 1K/01 - Pic 1.jpg', 'FoX Flow/My Project 1K/02 - Pic 2.jpg']), named());
+
+    // Flow takes minutes to make an upscaled video: FoX waits long enough
+    await fresh(makeFlow(0, { videos: 1, behave: () => ({ after: 7 * MIN }) }));
+    reply = await go({ kinds: 'video', videoQuality: '1080p' }, 60 * MIN);
+    T('W: a 1080p video that takes 7 minutes to come is waited for, not asked for again', view.saved === 1 && flow.requests.length === 1, [view.saved, flow.requests.length, view.failures]);
+
+    // 2. the user's own download from a Google site during a run is not taken for Flow's file
+    await fresh(makeFlow(1, { videos: 1, behave: id => (id === UUID(1) ? { after: 20000 } : { after: 20000 }) }));
+    setTimeout(() => downloads.arrive({ url: 'https://lh3.googleusercontent.com/photo-of-the-user', mime: 'image/jpeg', filename: 'IMG_2041.jpg' }), 5000);
+    setTimeout(() => downloads.arrive({ url: 'https://storage.googleapis.com/some-site/report.png', mime: 'image/png', filename: 'report.png' }), 27000);   // while the video is awaited
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '720p' }, 30 * MIN);
+    const own = downloads.files.filter(d => /photo-of-the-user|report\.png/.test(d.url));
+    T('W2: pictures from other Google sites (no Flow referrer) keep their names, even while FoX waits', own.length === 2 && own.every(d => d.suggested === null), own.map(d => d.rel));
+    T('W2: …and Flow\'s real files are saved, none deleted', view.saved === 2 && view.failed === 0 && downloads.removed.length === 0, [view.saved, view.failures, downloads.removed]);
+
+    // 3. a second copy of a picture never becomes the file of a late video (no ids in names)
+    await fresh(makeFlow(1, { videos: 1, videoAt: 1, behave: id => (id === UUID(101) ? { never: true } : { after: 3000, twice: true }) }));   // the video is older: it fails first
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '720p' }, 30 * MIN);
+    T('W2: a second copy of a picture is not given to the video that never came', !named().some(n => /Clip 1/.test(n)) && view.failed === 1 &&
+      view.failures[0].name === 'Clip 1', [named(), view.failures]);
+
+    // 6. a video file without type or name, while a video is awaited, is still the video
+    await fresh(makeFlow(0, { videos: 1, behave: () => ({ never: true }) }));
+    setTimeout(() => downloads.arrive({ url: 'https://flow.google.com/media/' + UUID(101), referrer: 'https://flow.google.com/', mime: '', filename: 'download' }), 4000);
+    reply = await go({ kinds: 'video', videoQuality: '720p' });
+    T('W2: a file with neither type nor name, while a video is awaited, is saved as that video (.mp4)', JSON.stringify(named()) === JSON.stringify(['FoX Flow/My Project 720p/Clip 1.mp4']) && view.saved === 1, [named(), view.saved]);
+
+    // 4. a picture in the user's folder does not hide a video with the same name
+    await fresh(makeFlow(1, { videos: 1, titles: { 1: '' } }));
+    flow.items.find(i => i.kind === 'video').title = '';
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '720p', naming: 'number', haveKeys: ['01'], haveFolder: 'Mine' });
+    T('W2: "01.jpg" in the user\'s folder skips picture 01, not video 01', view.skipped === 1 && JSON.stringify(named()) === JSON.stringify(['Mine/01.mp4']), [view.skipped, named()]);
+
+    // a picture file never becomes a video's file
+    await fresh(makeFlow(1, { videos: 1, behave: id => (id === UUID(101) ? { never: true } : { after: 1000 }) }));
+    setTimeout(() => downloads.arrive({ url: 'blob:https://flow.google.com/stray', referrer: 'https://flow.google.com/', filename: 'stray.jpg', mime: 'image/jpeg' }), 5000);
+    reply = await go({ kinds: 'video', videoQuality: '720p' }, 30 * MIN);
+    const stray = downloads.files.find(d => d.url.endsWith('stray'));
+    T('W: while a video is awaited, a picture that arrives is not taken for it', stray && stray.suggested === null && view.saved === 0 && view.failed === 1, [stray && stray.rel, view.saved, view.failed]);
+
+    // video sizes could not be read: 1080p is refused, 720p works
+    await fresh(makeFlow(1, { videos: 2, offeredVideo: [] }));
+    reply = await go({ kinds: 'video', videoQuality: '1080p' });
+    T('W: video sizes unknown: FoX does not ask for 1080p blindly', !reply.ok && /for videos/.test(reply.error) && /pick 720p/.test(reply.error) && flow.requests.length === 0, reply);
+    reply = await go({ kinds: 'video', videoQuality: '720p' });
+    T('W: …but 720p (the original) is downloaded', reply.ok && view.saved === 2, [reply, view.saved]);
+
+    // a greyed-out video size, and credits for 4K videos
+    await fresh(makeFlow(1, { videos: 2, offeredVideo: [{ label: '720p' }, { label: '1080p' }, { label: '4K', disabled: true, upsell: true }] }));
+    reply = await go({ kinds: 'video', videoQuality: '4K' });
+    T('W: 4K greyed out for videos: nothing starts, the reason says videos', !reply.ok && /for videos/.test(reply.error) && /4K videos need the Ultra plan/.test(reply.error), reply);
+    await fresh(makeFlow(2, { videos: 3, offeredVideo: [{ label: '720p' }, { label: '4K', credits: 50 }] }));
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '4K' });
+    T('W: credits for 4K videos: asked first, with the total for the videos only', !reply.ok && reply.code === 'credits' && reply.total === 150 &&
+      reply.lines.length === 1 && reply.lines[0].kind === 'video' && reply.lines[0].count === 3 && flow.requests.length === 0, reply);
+    reply = await go({ kinds: 'both', quality: '1K', videoQuality: '4K', creditsOk: true });
+    T('W: after the yes, videos may cost 50, pictures nothing', flow.requests.filter(r => r.id.startsWith('0000010')).every(r => r.maxCredits === 50) &&
+      flow.requests.filter(r => !r.id.startsWith('0000010')).every(r => r.maxCredits === 0) && view.saved === 5, flow.requests.map(r => [r.id.slice(5, 8), r.maxCredits]));
+
+    // the user asks for videos in a project that has none
+    await fresh(makeFlow(3));
+    reply = await go({ kinds: 'video', videoQuality: '720p' });
+    T('W: videos asked for, none in the project: said plainly', !reply.ok && /no videos/.test(reply.error), reply);
+
+    // Check counts both, and reads the video sizes from a video
+    await fresh(makeFlow(5, { videos: 2 }));
+    reply = await handleCheck({ tabId: 1 });
+    T('W: Check counts pictures and videos and reads both lists of sizes', reply.ok && view.scan.images === 5 && view.scan.videos === 2 &&
+      view.scan.offered.map(q => q.label).join() === '1K,2K,4K' && view.scan.offeredVideo.map(q => q.label).join() === '270p,720p,1080p,4K' &&
+      view.scan.sampleVideo.length === 2 && logHas('5 pictures, 2 videos'), view.scan);
 
     // T. no project open
     await fresh(makeFlow(2));

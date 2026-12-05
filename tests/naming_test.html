@@ -14,11 +14,18 @@ try {
     !N.isProjectUrl('https://flow.google.com/') && !N.isProjectUrl('https://evil.example/project/abc') && !N.isProjectUrl('not a url'), 0);
   T('the project id is read from the address', N.projectIdFromUrl('https://flow.google.com/project/06d6b8bf-63e3-4b07') === '06d6b8bf-63e3-4b07', N.projectIdFromUrl('https://flow.google.com/project/06d6b8bf-63e3-4b07'));
 
-  T('quality labels: 1k / "4K Upscaled" / "2 K" are read; "720p", "14K gold", "" are not',
-    N.qualityLabel('1k') === '1K' && N.qualityLabel('4K Upscaled') === '4K' && N.qualityLabel('2 K') === '2K' && N.qualityLabel('720p') === '' && N.qualityLabel('14K gold') === '' && N.qualityLabel('') === '',
-    ['1k', '4K Upscaled', '2 K', '720p', '14K gold'].map(N.qualityLabel));
-  T('1K is not an upscale; 2K and 4K are', !N.isUpscale('1K') && N.isUpscale('2K') && N.isUpscale('4k'), 0);
+  T('picture sizes: 1k / "4K Upscaled" / "2 K" are read; "14K gold", "" are not',
+    N.qualityLabel('1k') === '1K' && N.qualityLabel('4K Upscaled') === '4K' && N.qualityLabel('2 K') === '2K' && N.qualityLabel('14K gold') === '' && N.qualityLabel('') === '',
+    ['1k', '4K Upscaled', '2 K', '14K gold'].map(N.qualityLabel));
+  T('video sizes: "720p Original" / "1080p Upscaled" / "270p GIF" are read; "1080i", "720 px" are not',
+    N.qualityLabel('720p Original') === '720p' && N.qualityLabel('1080p Upscaled') === '1080p' && N.qualityLabel('270p GIF') === '270p' &&
+    N.qualityLabel('1080i') === '' && N.qualityLabel('720 px') === '', ['720p Original', '1080p Upscaled', '270p GIF', '1080i', '720 px'].map(N.qualityLabel));
+  T('originals are 1K and 720p; 2K, 4K, 1080p and a GIF are made by Flow when asked',
+    !N.isUpscale('1K') && !N.isUpscale('720p') && N.isUpscale('2K') && N.isUpscale('4k') && N.isUpscale('1080p') && N.isUpscale('270p'), 0);
 
+  T('a video keeps its type: mp4 / webm / mov, also from the type alone',
+    N.extensionOf('clip.MP4', '') === 'mp4' && N.extensionOf('download', 'video/webm') === 'webm' && N.extensionOf('download', 'video/quicktime') === 'mov' &&
+    N.extensionOf('download', 'video/mp4') === 'mp4' && N.extensionOf('x.m4v', '') === 'mp4', 0);
   T('the file type comes from Flow\'s file name, else from its type, else jpg',
     N.extensionOf('a_4K.PNG', '') === 'png' && N.extensionOf('a.jpeg', '') === 'jpg' && N.extensionOf('download', 'image/webp') === 'webp' && N.extensionOf('', '') === 'jpg', 0);
 
@@ -29,17 +36,36 @@ try {
     JSON.stringify(N.buildNames([{ id: 'x', title: 'A', number: 7 }, { id: 'y', title: '', number: 120 }], 'number', 120).map(i => i.name)) === JSON.stringify(['007 - A', '120']),
     N.buildNames([{ id: 'x', title: 'A', number: 7 }, { id: 'y', title: '', number: 120 }], 'number', 120).map(i => i.name));
   T('building names does not change the list it was given', items[0].name === undefined, items[0]);
+  T('a video without a title is called "video NN"', N.buildNames([{ id: 'v', title: '', kind: 'video' }], 'title', 5)[0].name === 'video 01', N.buildNames([{ id: 'v', title: '', kind: 'video' }], 'title', 5));
+  const mixed = new Set(N.folderKeys(['Clip 1.mp4', '01.jpg', 'notes.txt']));
+  T('video files in a folder count too, and only as videos', mixed.has('v:clip 1') && N.inFolder(mixed, ['Clip 1'], 'video') && !N.inFolder(mixed, ['Clip 1'], 'image'), [...mixed]);
+  T('a picture "01.jpg" in the folder does not hide a video called 01', N.inFolder(mixed, ['01'], 'image') && !N.inFolder(mixed, ['01'], 'video'), [...mixed]);
+  T('where a download comes from: a Flow page, only Google\'s file servers, or neither',
+    N.mediaSource({ url: 'blob:https://flow.google.com/1' }, 'fox') === 'page' &&
+    N.mediaSource({ url: 'https://lh3.googleusercontent.com/p', referrer: 'https://flow.google.com/' }, 'fox') === 'page' &&
+    N.mediaSource({ url: 'https://lh3.googleusercontent.com/p' }, 'fox') === 'google' &&
+    N.mediaSource({ url: 'https://example.com/p' }, 'fox') === '' && N.mediaSource({ url: 'blob:https://flow.google.com/1', byExtensionId: 'other' }, 'fox') === '', 0);
+  T('the kind of a download: by type, by name, "blank" when it has neither, nothing for other files',
+    N.mediaKindOf({ mime: 'video/mp4' }) === 'video' && N.mediaKindOf({ mime: '', filename: 'a.PNG' }) === 'image' &&
+    N.mediaKindOf({ mime: 'application/octet-stream', filename: 'download' }) === 'blank' && N.mediaKindOf({ mime: '', filename: 'notes.txt' }) === '' &&
+    N.mediaKindOf({ mime: 'application/zip', filename: 'all' }) === '', 0);
+  T('a file without type or name gets .mp4 when it is a video\'s file', N.extensionOf('download', '', 'video') === 'mp4' && N.extensionOf('download', '', 'image') === 'jpg', 0);
 
   const mine = 'fox';
   const flowFile = { url: 'blob:https://flow.google.com/50d266ad-9061', referrer: 'https://flow.google.com/', mime: 'image/jpeg', filename: 'x.jpg' };
-  T('a picture handed over by a Flow page is ours', N.isFlowImageDownload(flowFile, mine), 0);
+  T('a picture handed over by a Flow page is ours', N.isFlowMediaDownload(flowFile, mine), 0);
   T('not ours: another site, a zip from Flow, a download another extension started, a look-alike host',
-    !N.isFlowImageDownload({ url: 'https://example.com/a.jpg', mime: 'image/jpeg' }, mine) &&
-    !N.isFlowImageDownload({ url: 'blob:https://flow.google.com/1', mime: 'application/zip', filename: 'all.zip' }, mine) &&
-    !N.isFlowImageDownload(Object.assign({}, flowFile, { byExtensionId: 'other' }), mine) &&
-    !N.isFlowImageDownload({ url: 'https://flow.google.com.evil.example/a.jpg', mime: 'image/jpeg' }, mine), 0);
-  T('with no type given, the file name decides', N.isFlowImageDownload({ url: 'blob:https://flow.google.com/1', filename: 'C:\\x\\pic.PNG' }, mine) &&
-    !N.isFlowImageDownload({ url: 'blob:https://flow.google.com/1', filename: 'notes.txt' }, mine), 0);
+    !N.isFlowMediaDownload({ url: 'https://example.com/a.jpg', mime: 'image/jpeg' }, mine) &&
+    !N.isFlowMediaDownload({ url: 'blob:https://flow.google.com/1', mime: 'application/zip', filename: 'all.zip' }, mine) &&
+    !N.isFlowMediaDownload(Object.assign({}, flowFile, { byExtensionId: 'other' }), mine) &&
+    !N.isFlowMediaDownload({ url: 'https://flow.google.com.evil.example/a.jpg', mime: 'image/jpeg' }, mine), 0);
+  T('a video from Google\'s file servers (no referrer) is ours; a video from another site is not',
+    N.isFlowMediaDownload({ url: 'https://video-downloads.googleusercontent.com/abc', mime: 'video/mp4' }, mine) &&
+    N.isFlowMediaDownload({ url: 'https://storage.googleapis.com/x/y.mp4', mime: 'application/octet-stream', filename: 'y.mp4' }, mine) &&
+    !N.isFlowMediaDownload({ url: 'https://example.com/clip.mp4', mime: 'video/mp4' }, mine) &&
+    !N.isFlowMediaDownload({ url: 'https://lh3.googleusercontent.com/doc.pdf', mime: 'application/pdf', filename: 'doc.pdf' }, mine), 0);
+  T('with no type given, the file name decides', N.isFlowMediaDownload({ url: 'blob:https://flow.google.com/1', filename: 'C:\\x\\pic.PNG' }, mine) &&
+    !N.isFlowMediaDownload({ url: 'blob:https://flow.google.com/1', filename: 'notes.txt' }, mine), 0);
 
   const run = [{ id: '1a2b3c4d-aaaa-4bbb-8ccc-000000000001', name: 'one' }, { id: 'https://x/y', name: 'two' }];
   T('a media id written in Flow\'s file name finds its picture; other names find none',

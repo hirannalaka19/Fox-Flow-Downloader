@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FoX Flow Downloader",
-  "version": "2.0.3",
-  "description": "Download every picture of a Google Flow project (made by Flow's Agent or by you) at 1K, 2K or 4K, named by its Flow title.",
+  "version": "2.1.0",
+  "description": "Download the pictures and videos of a Google Flow project (made by Flow's Agent or by you): pictures at 1K, 2K or 4K, videos at 720p, 1080p or 4K, named by their Flow title.",
   "permissions": [
     "storage",
     "scripting",

@@ -73,6 +73,10 @@ h2 { font-size: 13px; margin: 0 0 10px; display: flex; align-items: center; gap:
 .seg button[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .seg button[aria-checked="true"] span { color: var(--accent-ink); }
 .seg button:disabled { opacity: .75; cursor: not-allowed; }
+#kinds { margin-bottom: 4px; }
+#kinds b { font-size: 14px; }
+.sizes { margin-top: 12px; }
+.size-head { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .seg button.off { opacity: .4; text-decoration: line-through; }
 
 .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; }

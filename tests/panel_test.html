@@ -62,7 +62,7 @@ frame.addEventListener('load', async () => {
     replyTo = msg => (msg.type === 'resolveFolder' ? { ok: true, rel: 'FoX-20261204' } : { ok: true });
     await click('have-pick');
     const asked = messages.find(m => m.type === 'resolveFolder');
-    T('a chosen folder: only its picture names are read (2 of 3 files), and FoX asks where the folder is', asked && asked.name === 'FoX-20261204' && asked.files.length === 2 && /2 pictures/.test($('have-line').textContent), [asked, $('have-line').textContent]);
+    T('a chosen folder: only its picture and video names are read (2 of 3 files), and FoX asks where the folder is', asked && asked.name === 'FoX-20261204' && asked.files.length === 2 && /2 files/.test($('have-line').textContent), [asked, $('have-line').textContent]);
     T('a folder inside Downloads: the rest is saved into it, and the panel says so', /saved into this same folder/.test($('have-line').textContent) && $('folder-line').textContent === 'Saves into: Downloads/FoX-20261204 (the folder you chose)', [$('have-line').textContent, $('folder-line').textContent]);
     await click('start');
     const start = messages.filter(m => m.type === 'start').pop();
@@ -101,6 +101,47 @@ frame.addEventListener('load', async () => {
     await click('stop');
     T('Stop is sent', messages.some(m => m.type === 'stop'), 0);
     await push(baseState({ status: 'done', scan: scanOf(40, [{ label: '2K' }]), total: 10, saved: 9, failed: 1, message: 'Finished. 9 saved, 1 failed. Folder: Downloads/FoX Flow/My Project 2K' }));
+    // ── pictures and videos ──
+    const both = (images, videos) => Object.assign(scanOf(images + videos, [{ label: '1K' }, { label: '2K' }, { label: '4K', disabled: true }]), {
+      images, videos, offeredVideo: [{ label: '720p' }, { label: '1080p' }, { label: '4K', disabled: true }],
+      sampleVideo: [{ number: 1, title: 'Clip one', kind: 'video' }, { number: 2, title: '', kind: 'video' }] });
+    const kindBtn = k => d.querySelector('[data-kind="' + k + '"]');
+    const vq = l => d.querySelector('[data-vquality="' + l + '"]');
+    await push(baseState({ scan: both(40, 6) }));
+    T('after a check: Pictures 40 / Videos 6 / Both 46; the found line names both',
+      $('kind-count-image').textContent === '40' && $('kind-count-video').textContent === '6' && $('kind-count-both').textContent === '46' &&
+      /40 pictures and 6 videos found/.test($('scan-line').textContent), [$('kind-count-image').textContent, $('scan-line').textContent]);
+    T('with "Pictures" chosen only the picture sizes show', !$('image-sizes').hidden && $('video-sizes').hidden, [$('image-sizes').hidden, $('video-sizes').hidden]);
+    kindBtn('video').click(); await pause(40);
+    T('"Videos": only the video sizes show; 4K greyed out as Flow says; the button counts videos', $('image-sizes').hidden && !$('video-sizes').hidden &&
+      vq('4K').disabled && vq('4K').classList.contains('off') && !vq('1080p').disabled && /^Download (10|6) videos at 720p$/.test($('start').textContent), $('start').textContent);
+    T('"Videos": the preview shows video names as .mp4', [...$('names').children].map(li => li.textContent).join('|') === '01 - Clip one.mp4|02.mp4', [...$('names').children].map(li => li.textContent));
+    vq('1080p').click(); await pause(40);
+    T('1080p for videos: the note warns each one may take minutes; the folder line says 1080p', /several minutes/.test($('video-quality-note').textContent) &&
+      $('folder-line').textContent === 'Saves into: Downloads/FoX Flow/My Project 1080p', [$('video-quality-note').textContent, $('folder-line').textContent]);
+    kindBtn('both').click(); await pause(40);
+    $('newest').value = ''; $('newest').dispatchEvent(new w.Event('input')); await pause(40);
+    T('"Both": both size rows; the button and the folder line name pictures and videos',
+      !$('image-sizes').hidden && !$('video-sizes').hidden && $('start').textContent === 'Download 40 pictures (2K) and 6 videos (1080p)' &&
+      $('folder-line').textContent === 'Saves into: Downloads/FoX Flow/My Project 2K and Downloads/FoX Flow/My Project 1080p', [$('start').textContent, $('folder-line').textContent]);
+    await push(baseState({ scan: Object.assign(both(40, 6), { offered: [{ label: '1K' }, { label: '4K' }], offeredVideo: [{ label: '720p' }, { label: '4K' }] }) }));
+    q('4K').click(); vq('4K').click(); await pause(40);
+    T('pictures and videos at the same size share one folder, named once', $('folder-line').textContent === 'Saves into: Downloads/FoX Flow/My Project 4K', $('folder-line').textContent);
+    await push(baseState({ scan: both(40, 6) }));
+    q('2K').click(); vq('1080p').click(); await pause(40);
+    replyTo = () => ({ ok: true });
+    await click('start');
+    const s2 = messages.filter(m => m.type === 'start').pop();
+    T('Download sends what to download and both sizes', s2.kinds === 'both' && s2.quality === '2K' && s2.videoQuality === '1080p', s2);
+    replyTo = msg => (msg.type === 'start' && !msg.creditsOk ? { ok: false, code: 'credits', total: 300, lines: [{ kind: 'video', quality: '4K', credits: 50, count: 6 }] } : { ok: true });
+    await click('start');
+    T('credits for videos: the question names videos and the total', /50 credits for each video \(6 videos\)/.test($('confirm-text').textContent) && /300 credits/.test($('confirm-text').textContent), $('confirm-text').textContent);
+    await click('confirm-no');
+    await push(baseState({ scan: both(12, 0) }));
+    T('a project without videos: Videos and Both are greyed out, and FoX says so', kindBtn('video').disabled && kindBtn('both').disabled &&
+      !$('kind-note').hidden && /no videos/.test($('kind-note').textContent) && !$('image-sizes').hidden && $('video-sizes').hidden, [$('kind-note').textContent]);
+    kindBtn('image').click(); await pause(40);
+
     const fullLog = n => Array.from({ length: 300 }, (_, i) => ({ t: 1000 + i + n, kind: 'ok', msg: 'line ' + (i + n) }));
     await push(baseState({ log: fullLog(0) }));
     await push(baseState({ log: fullLog(5) }));

@@ -1,11 +1,15 @@
 // FoX Flow Downloader: the part that runs inside the Flow tab (in the extension's own isolated
-// world). It READS Flow's page and presses Flow's own "⋮ → Download → 1K / 2K / 4K" menu, the way a
-// person would. It never writes attributes, styles or elements into Flow's page.
+// world). It READS Flow's page and presses Flow's own "⋮ → Download → size" menu, the way a person
+// would: 1K / 2K / 4K for a picture, 720p / 1080p / 4K for a video. It never writes attributes,
+// styles or elements into Flow's page.
 //
-// Two ways to find the pictures:
-//   structured  Flow marks every picture with <img data-media-id="…"> (seen in Flow's page from
-//               2026-11 on). The id is exact, so nothing depends on where a card sits on screen.
-//   loose       no such mark: pictures the size of a grid card, with the id taken from their address.
+// Two ways to find the pictures and videos:
+//   structured  Flow marks every card with <img data-media-id="…"> (seen in Flow's page from
+//               2026-11 on; a video's card holds it as its still picture). The id is exact, so
+//               nothing depends on where a card sits on screen. A card inside <flow-video-tile> is
+//               a video.
+//   loose       no such mark: pictures and videos the size of a grid card, with the id taken from
+//               their address.
 (() => {
   'use strict';
   if (window.__foxPage) return;
@@ -74,27 +78,63 @@
     return long >= 150 && short >= 60 && long <= 2.4 * short && long <= 900;
   }
 
-  function structuredImages() {
-    return [...document.querySelectorAll('img[data-media-id]')].filter(img =>
-      img.getAttribute('data-media-id') && !img.closest('flow-video-tile') && !img.closest(DIALOG_SEL));
+  // Every card element FoX works from is one "anchor": the <img> of a picture, or the <img> / <video>
+  // of a video card (or the video card itself when it shows neither yet).
+  const kindOf = anchor => (anchor.closest('flow-video-tile') || anchor.tagName === 'VIDEO' || anchor.tagName === 'FLOW-VIDEO-TILE' ? 'video' : 'image');
+  const outsideDialogs = el => !el.closest(DIALOG_SEL);
+
+  function structuredMedia() {
+    const anchors = [...document.querySelectorAll('img[data-media-id]')].filter(img => img.getAttribute('data-media-id') && outsideDialogs(img));
+    // a video card without a marked still picture: its <video>, or the card itself
+    for (const tile of document.querySelectorAll('flow-video-tile')) {
+      if (tile.querySelector('img[data-media-id]') || !outsideDialogs(tile)) continue;
+      anchors.push(tile.querySelector('video') || tile);
+    }
+    return anchors;
   }
 
-  function looseImages() {
-    return [...document.querySelectorAll('img')].filter(img => {
+  function looseMedia() {
+    const images = [...document.querySelectorAll('img')].filter(img => {
       const src = sourceOf(img);
-      return /^(https?|blob|data):/.test(src) && !/^data:image\/svg/i.test(src) && !PLACEHOLDER_RE.test(src) && !img.closest(DIALOG_SEL) &&
+      return /^(https?|blob|data):/.test(src) && !/^data:image\/svg/i.test(src) && !PLACEHOLDER_RE.test(src) && outsideDialogs(img) &&
              !img.closest('flow-video-tile') && cardSized(img);
     });
+    // only video cards of the grid: a hover preview or a page player is not an item
+    const videos = [...document.querySelectorAll('flow-video-tile, flow-grid-tile-container video')].filter(el =>
+      outsideDialogs(el) && !(el.tagName === 'VIDEO' && el.closest('flow-video-tile')) && cardSized(el));
+    return images.concat(videos.map(el => (el.tagName === 'VIDEO' ? el : el.querySelector('video') || el)));
   }
 
   const pageIsStructured = () => !!document.querySelector('img[data-media-id]');
-  const pictures = structured => (structured ? structuredImages() : looseImages());
-  const idOf = img => img.getAttribute('data-media-id') || idFromUrl(sourceOf(img)) || sourceOf(img);
-  const findImage = (id, structured) => pictures(structured).find(img => idOf(img) === id) || null;
+  const media = structured => (structured ? structuredMedia() : looseMedia());
+  const pictures = media;   // (older name, kept for readability in the scrolling code)
+  function idOf(anchor) {
+    const marked = anchor.getAttribute('data-media-id');
+    if (marked) return marked;
+    const video = anchor.tagName === 'VIDEO' ? anchor : anchor.querySelector && anchor.querySelector('video');
+    const fromAddress = idFromUrl(sourceOf(anchor)) || (video && (idFromUrl(video.currentSrc || video.src) || idFromUrl(video.poster)));
+    if (fromAddress) return fromAddress;
+    if (kindOf(anchor) === 'video') {   // nothing better: the card's title
+      const tile = anchor.closest('flow-grid-tile-container') || anchor.closest('flow-video-tile') || anchor;
+      const title = (tile.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      return title ? 'video:' + title : '';
+    }
+    return sourceOf(anchor);
+  }
+  // A video known only by its title gets its place in the grid added, so two videos with the same
+  // title stay two items (the place is in grid coordinates: it does not change while scrolling).
+  function keyOf(anchor, scroller) {
+    const id = idOf(anchor);
+    if (!id.startsWith('video:')) return id;
+    const tile = tileOf(anchor);
+    const at = gridPosition(tile, scroller || scrollerOf(tile));
+    return id + '@' + at.top + ',' + at.left;
+  }
+  const findImage = (id, structured) => media(structured).find(anchor => keyOf(anchor) === id) || null;
 
   // The whole card of a picture (its ⋮ button lives next to the picture, not inside it).
   function tileOf(img) {
-    const named = img.closest('flow-grid-tile-container') || img.closest('flow-image-tile');
+    const named = img.closest('flow-grid-tile-container') || img.closest('flow-image-tile') || img.closest('flow-video-tile');
     if (named) return named;
     const base = img.getBoundingClientRect();
     let el = img;
@@ -112,7 +152,7 @@
   function titleOf(tile, img) {
     const clean = text => String(text || '').replace(/\s+/g, ' ').replace(/…$/, '').trim();
     const footer = tile.querySelector('.footer-title');
-    const candidates = [tile.getAttribute('aria-label'), footer && footer.textContent, img.getAttribute('alt')];
+    const candidates = [tile.getAttribute('aria-label'), footer && footer.textContent, img.getAttribute && img.getAttribute('alt')];
     for (const text of candidates) {
       const value = clean(text);
       if (value && !GENERIC_ALT_RE.test(value)) return value;
@@ -146,13 +186,13 @@
 
   function collect(found, scroller, structured) {
     for (const img of pictures(structured)) {
-      const id = idOf(img);
+      const id = keyOf(img, scroller);
       if (!id) continue;
       const tile = tileOf(img);
       const known = found.get(id);
       const title = titleOf(tile, img);
       if (known) { if (!known.title && title) found.set(id, Object.assign({}, known, { title })); continue; }
-      found.set(id, Object.assign({ id, title }, gridPosition(tile, scroller)));
+      found.set(id, Object.assign({ id, title, kind: kindOf(img) }, gridPosition(tile, scroller)));
     }
   }
 
@@ -204,8 +244,8 @@
     const count = sel => { try { return document.querySelectorAll(sel).length; } catch (_) { return -1; } };
     return {
       mediaId: count('img[data-media-id]'), imageTile: count('flow-image-tile'), videoTile: count('flow-video-tile'),
-      gridTile: count('flow-grid-tile-container'), errorTile: count('flow-error-tile'),
-      more: count('button[aria-label="More options"]'), cardImages: looseImages().length
+      gridTile: count('flow-grid-tile-container'), errorTile: count('flow-error-tile'), videos: count('video'),
+      more: count('button[aria-label="More options"]'), cardMedia: looseMedia().length
     };
   }
 
@@ -335,9 +375,13 @@
     return icons.includes('download') || icons.includes('file_download') || DOWNLOAD_WORD_RE.test(labelOf(item));
   }
 
+  // "2K Upscaled" → "2K", "1080p Upscaled" → "1080p", "270p GIF" → "270p" (same rule as naming.js).
   function qualityOf(text) {
-    const m = /(?:^|[^0-9a-z])([1248])\s?k(?![a-z0-9])/i.exec(' ' + String(text || ''));
-    return m ? m[1] + 'K' : '';
+    const value = ' ' + String(text || '');
+    const k = /(?:^|[^0-9a-z])([1248])\s?k(?![a-z0-9])/i.exec(value);
+    if (k) return k[1] + 'K';
+    const p = /(?:^|[^0-9a-z])(270|360|480|720|1080|1440|2160)\s?p(?![a-z0-9])/i.exec(value);
+    return p ? p[1] + 'p' : '';
   }
 
   function describeQuality(item) {
@@ -348,7 +392,7 @@
     const credits = /(\d[\d.,]*)\s*credit/i.exec(text);
     return {
       el: item, label,
-      caption: (captionEl ? captionEl.textContent : labelOf(item).replace(/^\s*[1248]\s?k\s*/i, '')).replace(/\s+/g, ' ').trim().slice(0, 60),
+      caption: (captionEl ? captionEl.textContent : labelOf(item).replace(/^\s*([1248]\s?k|\d{3,4}\s?p)\s*/i, '')).replace(/\s+/g, ' ').trim().slice(0, 60),
       disabled: isDisabled(item),
       upsell: UPSELL_RE.test(text) || !!item.querySelector('a[href*="one.google.com"]'),
       credits: credits ? Number(credits[1].replace(/[.,]/g, '')) : 0
@@ -446,7 +490,7 @@
   const publicQuality = q => ({ label: q.label, caption: q.caption, disabled: q.disabled, upsell: q.upsell, credits: q.credits });
 
   // request({ id, top, quality, structured, probe, maxCredits })
-  //   probe: only read which qualities Flow offers for this picture; press nothing that downloads.
+  //   probe: only read which qualities Flow offers for this picture or video; press nothing that downloads.
   //   else : press `quality`; Flow then hands the file to the browser.
   async function request(target) {
     if (busy) return { ok: false, code: 'busy' };
@@ -471,7 +515,7 @@
           await closeMenus();
           return { ok: true, direct: true, offered };
         }
-        const wanted = step.qualities.find(q => q.label === String(target.quality).toUpperCase());
+        const wanted = step.qualities.find(q => q.label === qualityOf(target.quality));
         if (!wanted) { await closeMenus(); return { ok: false, code: 'not-offered', offered }; }
         if (wanted.disabled || wanted.upsell) { await closeMenus(); return { ok: false, code: 'not-available', offered }; }
         // Flow writes a price on this size and the user did not agree to (that much): press nothing.
