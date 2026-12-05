@@ -56,6 +56,7 @@ server and needs no "debugging" bar.
   the older ones Flow loads only when you reach the bottom, and tells you how many of each it found.
 - **Pictures, videos or both.** Pictures at **1K, 2K or 4K**, videos at **720p, 1080p or 4K**. 1K and
   720p are the files exactly as Flow made them; the bigger sizes are upscaled by Flow when you ask.
+  Videos start at **1080p**: Flow upscales each one and FoX downloads it.
   FoX shows only the sizes your Flow offers.
 - **Useful file names.** Each file is named after its Flow title (`Lighthouse at dawn over a calm sea.jpg`),
   or numbered and titled (`01 - Lighthouse at dawn over a calm sea.jpg`) in the order they were made.

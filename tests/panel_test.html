@@ -7,7 +7,7 @@ const messages = [];          // what the panel sent to the service worker
 let onMessage = null;         // the panel's listener for state updates
 let replyTo = msg => ({ ok: true });
 let pickResult = null;        // what the folder picker returns (null = the user cancelled)
-const stored = {};
+const stored = { 'fx.settings': { kinds: 'image', quality: '1K', videoQuality: '720p', naming: 'title', newest: '', skipSaved: true } };   // saved by an older FoX
 const frame = document.getElementById('panel');
 
 function fakeChrome() {
@@ -114,7 +114,12 @@ frame.addEventListener('load', async () => {
     T('with "Pictures" chosen only the picture sizes show', !$('image-sizes').hidden && $('video-sizes').hidden, [$('image-sizes').hidden, $('video-sizes').hidden]);
     kindBtn('video').click(); await pause(40);
     T('"Videos": only the video sizes show; 4K greyed out as Flow says; the button counts videos', $('image-sizes').hidden && !$('video-sizes').hidden &&
-      vq('4K').disabled && vq('4K').classList.contains('off') && !vq('1080p').disabled && /^Download (10|6) videos at 720p$/.test($('start').textContent), $('start').textContent);
+      vq('4K').disabled && vq('4K').classList.contains('off') && !vq('1080p').disabled && /^Download (10|6) videos at 1080p$/.test($('start').textContent), $('start').textContent);
+    T('videos start at 1080p (upscaled), even over a size an older FoX saved; the note says Flow upscales them', vq('1080p').getAttribute('aria-checked') === 'true' &&
+      /made by Flow's servers/.test($('video-quality-note').textContent), [vq('1080p').getAttribute('aria-checked'), $('video-quality-note').textContent]);
+    vq('720p').click(); await pause(40);
+    T('a size the user picks is kept: 720p is remembered as picked', stored['fx.settings'].videoQuality === '720p' && stored['fx.settings'].videoQualityPicked === true &&
+      /as Flow made it/.test($('video-quality-note').textContent), stored['fx.settings']);
     T('"Videos": the preview shows video names as .mp4', [...$('names').children].map(li => li.textContent).join('|') === '01 - Clip one.mp4|02.mp4', [...$('names').children].map(li => li.textContent));
     vq('1080p').click(); await pause(40);
     T('1080p for videos: the note warns each one may take minutes; the folder line says 1080p', /several minutes/.test($('video-quality-note').textContent) &&

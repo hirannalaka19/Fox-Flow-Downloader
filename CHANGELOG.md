@@ -7,7 +7,8 @@ All notable changes to FoX Flow Downloader. Dates are in the format YYYY-MM-DD.
 ### Added
 - **Videos.** **Check** now counts pictures and videos, and you choose **Pictures**, **Videos** or
   **Both**. Videos are downloaded at 720p (the original), 1080p or 4K through Flow's own menu; FoX
-  waits up to 10 minutes (15 for 4K) while Flow makes an upscaled video.
+  waits up to 10 minutes (15 for 4K) while Flow makes an upscaled video. **1080p** (upscaled) is
+  the default video size; pick 720p for the original file.
 - With **Both**, pictures and videos go into separate folders, one per size, and are numbered
   separately, so adding a video never renumbers the pictures.
 - The credits question covers videos, with the total per kind.

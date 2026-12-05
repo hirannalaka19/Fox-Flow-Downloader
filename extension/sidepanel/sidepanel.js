@@ -8,7 +8,9 @@ const SETTINGS_KEY = 'fx.settings';
 const UPSCALE_GAP_S = 45;   // keep in step with CFG.GAP_UPSCALE_MS in background.js
 const $ = id => document.getElementById(id);
 
-let settings = { kinds: 'image', quality: '1K', videoQuality: '720p', naming: 'title', newest: '', skipSaved: true };
+// Videos default to 1080p: Flow upscales each one, then FoX downloads it.
+const DEFAULT_VIDEO_QUALITY = '1080p';
+let settings = { kinds: 'image', quality: '1K', videoQuality: DEFAULT_VIDEO_QUALITY, videoQualityPicked: false, naming: 'title', newest: '', skipSaved: true };
 let state = null;
 let flowTab = null;
 let pendingCredits = false;
@@ -355,7 +357,7 @@ function wire() {
   $('video-quality').addEventListener('click', event => {
     const button = event.target.closest('button[data-vquality]');
     if (!button || button.disabled) return;
-    settings = Object.assign({}, settings, { videoQuality: button.dataset.vquality });
+    settings = Object.assign({}, settings, { videoQuality: button.dataset.vquality, videoQualityPicked: true });
     saveSettings(); render();
   });
   $('kinds').addEventListener('click', event => {
@@ -383,6 +385,8 @@ async function boot() {
   try {
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
     if (stored[SETTINGS_KEY]) settings = Object.assign({}, settings, stored[SETTINGS_KEY]);
+    // a video size saved before the user ever picked one is the old default (720p): use 1080p
+    if (!settings.videoQualityPicked) settings = Object.assign({}, settings, { videoQuality: DEFAULT_VIDEO_QUALITY });
   } catch (_) {}
   $('naming').value = settings.naming;
   $('newest').value = settings.newest;
