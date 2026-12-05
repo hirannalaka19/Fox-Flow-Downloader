@@ -18,7 +18,8 @@
 
 FoX Flow Downloader is a small Chrome and Edge extension for people who make many pictures and
 videos in [Google Flow](https://labs.google/flow), for example with Flow's **Agent**, and then need
-all of them on their computer. Downloading 40 pictures at 2K by hand means 160 clicks. FoX does
+all of them on their computer. Downloading 40 pictures at 2K and 6 videos at 1080p by hand means
+about 180 clicks. FoX does
 them for you, one at a time, through Flow's own **⋮ → Download → size** menu, exactly as you would.
 
 It only downloads. It does not write prompts, does not generate anything, sends nothing to any
@@ -170,12 +171,12 @@ sequenceDiagram
     You->>Panel: Check / Download
     Panel->>Worker: start (size, names, options)
     Worker->>Flow: read the project (flow-page.js)
-    Flow-->>Worker: pictures: id, title, place
-    loop one picture at a time
-        Worker->>Flow: ⋮ → Download → 2K
-        Flow->>Browser: hands over the picture
+    Flow-->>Worker: pictures and videos: id, title, place
+    loop one file at a time
+        Worker->>Flow: ⋮ → Download → 2K (picture) or 1080p (video)
+        Flow->>Browser: hands over the file (an upscaled video may take minutes)
         Browser->>Worker: which file is this? (claim.js)
-        Worker-->>Browser: Downloads/FoX Flow/<project> 2K/<name>.jpg
+        Worker-->>Browser: Downloads/FoX Flow/<project> <size>/<name>.jpg or .mp4
     end
     Worker-->>Panel: progress, log, result
 ```
@@ -213,7 +214,7 @@ Yes, they are pictures in the project too. Use **Only the newest …** to leave 
 **Can it make GIFs?**
 Not yet. Flow offers a 270p GIF for videos; FoX reads it but does not offer it.
 
-**Can it generate images too?**
+**Can it generate pictures or videos too?**
 No. Versions 1.x did; since 2.0 FoX only downloads. See the [changelog](CHANGELOG.md).
 
 ## Development
@@ -239,7 +240,7 @@ tests/                       run.sh, test pages, fake browser, real-Edge test
 docs/images/                 screenshots for this page
 ```
 
-Flow changes its page from time to time. If FoX stops finding the pictures or the menu, the log
+Flow changes its page from time to time. If FoX stops finding the pictures, the videos or the menu, the log
 line after **Check** shows what it saw; please open an issue with it.
 
 ## Acknowledgements

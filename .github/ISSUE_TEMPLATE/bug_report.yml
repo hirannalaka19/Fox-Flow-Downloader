@@ -1,5 +1,5 @@
 name: Something does not work
-description: FoX did not find the pictures, did not download, or named files wrongly.
+description: FoX did not find the pictures or videos, did not download, or named files wrongly.
 labels: [bug]
 body:
   - type: markdown
@@ -36,7 +36,7 @@ body:
     id: log
     attributes:
       label: Log
-      description: In FoX, open **Log → Copy** and paste it here. Remove anything you don't want to share (picture titles, project names).
+      description: In FoX, open **Log → Copy** and paste it here. Remove anything you don't want to share (picture or video titles, project names).
       render: text
     validations:
       required: true
