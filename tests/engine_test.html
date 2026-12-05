@@ -1,0 +1,280 @@
+<!doctype html><meta charset="utf-8"><pre id="o">pending</pre>
+<script src="harness.js"></script>
+<script src="fake_browser.js"></script>
+<script src="../extension/shared/naming.js"></script>
+<script src="../extension/background/claim.js"></script>
+<script src="../extension/background/background.js"></script>
+<script>
+// The REAL service worker (background.js + claim.js + naming.js) against a fake browser and a fake Flow tab.
+const MIN = 60000;
+
+async function fresh(nextFlow) {
+  for (const bag of [store.local, store.session]) for (const k of Object.keys(bag)) delete bag[k];
+  sent.length = 0; downloads.files.length = 0; downloads.removed.length = 0;
+  flow = nextFlow;
+  pace = { lastUpscaleAt: 0, lastOriginalAt: 0, restUntil: 0 };
+  lastScan = null;
+  view = freshView();
+}
+async function go(msg, maxMs) {
+  const reply = await handleStart(Object.assign({ tabId: 1, quality: '1K', naming: 'title', skipSaved: true }, msg));
+  const end = Date.now() + (maxMs || 30 * MIN);
+  while (run && Date.now() < end) await pause(500);
+  return reply;
+}
+const named = () => downloads.files.filter(d => d.suggested && d.state === 'complete' && d.exists).map(d => d.rel);
+const logHas = text => view.log.some(e => e.msg.indexOf(text) >= 0);
+
+(async () => {
+  try {
+    await ready;
+
+    // A. a plain 1K run
+    await fresh(makeFlow(5));
+    let reply = await go({});
+    T('A: 5 pictures are saved, oldest first, under their Flow titles, in a new folder inside Downloads',
+      reply.ok && view.status === 'done' && JSON.stringify(named()) === JSON.stringify([1, 2, 3, 4, 5].map(n => 'FoX Flow/My Project 1K/Pic ' + n + '.jpg')),
+      [reply, view.status, named(), view.message]);
+    T('A: counts and the final message are right', view.saved === 5 && view.failed === 0 && view.total === 5 && /5 saved/.test(view.message), [view.saved, view.failed, view.message]);
+    T('A: after the run FoX no longer has a say in the browser\'s downloads', downloads.onDeterminingFilename.listeners.length === 0 && chrome.power.awake === 0,
+      [downloads.onDeterminingFilename.listeners.length, chrome.power.awake]);
+
+    // B. running again: everything is already saved
+    flow.requests.length = 0;
+    reply = await go({});
+    T('B: a second run asks Flow for nothing: all 5 are already saved', flow.requests.length === 0 && view.skipped === 5 && view.saved === 0 && view.status === 'done', [flow.requests.length, view.skipped, view.status]);
+    downloads.files.find(d => d.rel.endsWith('Pic 2.jpg')).exists = false;      // the user deleted one file
+    reply = await go({});
+    T('B: a picture whose file was deleted is downloaded again', flow.requests.length === 1 && flow.requests[0].id === UUID(2) && view.saved === 1, flow.requests);
+    reply = await go({ skipSaved: false });
+    T('B: with "skip" off, everything is downloaded again', flow.requests.length === 6 && view.saved === 5, [flow.requests.length, view.saved]);
+
+    // C. upscaled files are asked for slowly; other downloads are left alone
+    await fresh(makeFlow(3, { behave: () => ({ after: 12000 }) }));
+    setTimeout(() => downloads.arrive({ url: 'https://example.com/report.zip', filename: 'report.zip', mime: 'application/zip' }), 20000);
+    setTimeout(() => downloads.arrive({ url: 'https://example.com/photo.jpg', referrer: 'https://example.com/', filename: 'photo.jpg' }), 50000);
+    reply = await go({ quality: '4K' });
+    const gaps = flow.requests.slice(1).map((r, i) => r.at - flow.requests[i].at);
+    T('C: 4K requests are at least 45 s apart', flow.requests.length === 3 && gaps.every(g => g >= 45000), gaps);
+    T('C: the folder says 4K', named().length === 3 && named().every(n => n.startsWith('FoX Flow/My Project 4K/')), named());
+    T('C: a zip and a picture from another site, downloaded meanwhile, keep their own names',
+      downloads.files.filter(d => /example\.com/.test(d.url)).every(d => d.suggested === null && (d.rel === 'report.zip' || d.rel === 'photo.jpg')), downloads.files.map(d => d.rel));
+
+    // D. names: number + title, only the newest 2, two pictures with one title, one without a title
+    await fresh(makeFlow(5, { titles: { 4: 'Same', 5: 'Same', 3: '' } }));
+    reply = await go({ naming: 'number', newest: 2 });
+    T('D: "newest 2" downloads the 2 newest, numbered by their place in the whole project',
+      JSON.stringify(named()) === JSON.stringify(['FoX Flow/My Project 1K/04 - Same.jpg', 'FoX Flow/My Project 1K/05 - Same.jpg']), named());
+    await fresh(makeFlow(5, { titles: { 4: 'Same', 5: 'Same', 3: '' } }));
+    reply = await go({});
+    T('D: same title twice gets "(2)"; no title gets a number', JSON.stringify(named().map(n => n.split('/').pop())) ===
+      JSON.stringify(['Pic 1.jpg', 'Pic 2.jpg', 'image 03.jpg', 'Same.jpg', 'Same (2).jpg']), named());
+
+    // E. 4K greyed out in Flow's menu
+    await fresh(makeFlow(3, { offered: [{ label: '1K' }, { label: '2K' }, { label: '4K', disabled: true, upsell: true }] }));
+    reply = await go({ quality: '4K' });
+    T('E: 4K greyed out: nothing starts, the reason names the plan', !reply.ok && /greyed out/.test(reply.error) && /Ultra/.test(reply.error) && flow.requests.length === 0 && !run, reply);
+
+    // F. credits
+    await fresh(makeFlow(4, { offered: [{ label: '1K' }, { label: '4K', credits: 20 }] }));
+    reply = await go({ quality: '4K' });
+    T('F: a quality that costs credits needs a yes first', !reply.ok && reply.code === 'credits' && reply.credits === 20 && reply.count === 4 && flow.requests.length === 0, reply);
+    reply = await go({ quality: '4K', creditsOk: true, newest: 1 });
+    T('F: after the yes it downloads', reply.ok && view.saved === 1, [reply, view.saved]);
+
+    // G. Flow stops delivering an upscaled file
+    await fresh(makeFlow(3, { behave: id => (id === UUID(2) ? { never: true } : { after: 9000 }) }));
+    reply = await go({ quality: '2K' }, 90 * MIN);
+    const forTwo = flow.requests.filter(r => r.id === UUID(2));
+    const three = flow.requests.find(r => r.id === UUID(3));
+    T('G: a 2K file that does not arrive is asked for exactly twice', forTwo.length === 2, flow.requests);
+    T('G: then FoX rests 30 minutes before the next request, and says so', three && three.at - forTwo[1].at >= 30 * MIN && logHas('Flow stopped delivering'), three && (three.at - forTwo[1].at) / MIN);
+    T('G: the run ends with 2 saved and 1 failed, by name', view.status === 'done' && view.saved === 2 && view.failed === 1 && view.failures[0].name === 'Pic 2', [view.status, view.saved, view.failures]);
+
+    // H. a file that arrives late is still named and counted
+    await fresh(makeFlow(2, { idsInNames: true, behave: (id, attempt) => (id === UUID(1) ? (attempt === 1 ? { never: true } : { after: 200000 }) : { after: 5000 }) }));
+    reply = await go({ quality: '2K' }, 90 * MIN);
+    T('H: the late file of picture 1 gets picture 1\'s name and is counted as saved', view.saved === 2 && view.failed === 0 && named().includes('FoX Flow/My Project 2K/Pic 1.jpg') && logHas('arrived late'), [view.saved, view.failed, named()]);
+
+    // H2. picture 1 never came; its file arrives while FoX is already waiting for picture 2
+    const lateOne = () => downloads.arrive({ url: 'blob:https://flow.google.com/' + UUID(1), referrer: 'https://flow.google.com/', filename: 'caption_' + UUID(1).slice(0, 8) + '_2K.jpg' });
+    await fresh(makeFlow(2, { idsInNames: true, behave: id => { if (id === UUID(2)) setTimeout(lateOne, 10000); return id === UUID(1) ? { never: true } : { after: 40000 }; } }));
+    reply = await go({ quality: '2K' }, 90 * MIN);
+    const ownerOfFile = n => (downloads.files.find(d => d.rel === 'FoX Flow/My Project 2K/Pic ' + n + '.jpg') || {}).url || '';
+    T('H2: a late file that arrives while the NEXT picture is awaited still gets its own name (matched by the id in Flow\'s file name)',
+      ownerOfFile(1).endsWith(UUID(1)) && ownerOfFile(2).endsWith(UUID(2)) && view.saved === 2 && view.failed === 0, [ownerOfFile(1), ownerOfFile(2), view.saved, view.failed, named()]);
+
+    // I. Flow reports a failure once, then delivers
+    await fresh(makeFlow(2, { behave: (id, attempt) => (id === UUID(1) && attempt === 1 ? { notice: 'Upscaling failed. Try again.' } : { after: 4000 }) }));
+    reply = await go({ quality: '2K' });
+    T('I: "Upscaling failed" is noticed quickly and the picture is asked for once more', view.saved === 2 && flow.requests.filter(r => r.id === UUID(1)).length === 2 &&
+      flow.requests[1].at - flow.requests[0].at < 60000 + 45000, [view.saved, flow.requests]);
+
+    // J. Flow warns about unusual activity: stop at once
+    await fresh(makeFlow(4, { behave: (id) => (id === UUID(2) ? { notice: 'We noticed some unusual activity.' } : { after: 4000 }) }));
+    reply = await go({ quality: '2K' });
+    T('J: an "unusual activity" notice stops the run; nothing more is asked', view.status === 'error' && flow.requests.length === 2 && /unusual activity/.test(view.message) && pace.restUntil > Date.now(), [view.status, flow.requests.length, view.message]);
+
+    // K. Flow asks a question (credits, upgrade): FoX never answers it
+    await fresh(makeFlow(3, { behave: (id) => (id === UUID(2) ? { dialog: 'Upscaling uses 50 credits. Continue?' } : { after: 2000 }) }));
+    reply = await go({});
+    T('K: a question from Flow stops the run with its text', view.status === 'error' && flow.requests.length === 2 && /50 credits/.test(view.message) && view.saved === 1, [view.status, view.message]);
+
+    // L. three pictures in a row fail
+    await fresh(makeFlow(6, { behave: () => ({ code: 'no-download-item' }) }));
+    reply = await go({});
+    T('L: after 3 failures in a row FoX stops', view.status === 'error' && view.failed === 3 && flow.requests.length === 3 && /in a row/.test(view.message), [view.status, view.failed, flow.requests.length]);
+
+    // M. Stop
+    await fresh(makeFlow(6, { behave: () => ({ after: 5000 }) }));
+    setTimeout(() => handleStop(), 9000);
+    reply = await go({});
+    T('M: Stop ends the run; the rest is not asked for', view.status === 'stopped' && flow.requests.length < 6 && flow.requests.length >= 1 && /Stopped/.test(view.message) && flow.cancelled === 1, [view.status, flow.requests.length, view.message]);
+
+    // N. hidden tab
+    await fresh(makeFlow(2));
+    flow.visible = false;
+    setTimeout(() => { flow.visible = true; }, 40000);
+    const t0 = Date.now();
+    reply = await go({});
+    T('N: while the Flow tab is hidden FoX waits; it goes on when the tab is back', view.saved === 2 && flow.requests[0].at - t0 >= 40000, flow.requests[0] && flow.requests[0].at - t0);
+
+    // O. the tab shows another page
+    await fresh(makeFlow(3, { behave: () => ({ after: 3000 }) }));
+    setTimeout(() => { flow.path = '/project/other'; }, 2500);
+    reply = await go({});
+    T('O: another page in the tab ends the run', view.status === 'error' && /another page/.test(view.message) && flow.requests.length < 3, [view.status, view.message, flow.requests.length]);
+
+    // P. "I already have some: this folder"
+    await fresh(makeFlow(4));
+    reply = await go({ haveKeys: ['pic 1', '03 - pic 3'], haveFolder: 'Old run/set A' });
+    T('P: pictures whose name is in the user\'s folder are skipped (either naming style); the rest is saved INTO that folder',
+      view.skipped === 2 && JSON.stringify(named()) === JSON.stringify(['Old run/set A/Pic 2.jpg', 'Old run/set A/Pic 4.jpg']), [view.skipped, named()]);
+    await fresh(makeFlow(1));
+    reply = await go({ haveFolder: '../../Windows' });
+    T('P: a folder path can never leave Downloads', named().every(n => !n.includes('..')) && named()[0] === 'Windows/Pic 1.jpg', named());
+
+    // Q. where is the folder the user showed?
+    await fresh(makeFlow(0));
+    downloads.files.push({ id: 900, state: 'complete', exists: true, rel: 'FoX-20261204/18.1.jpg' }, { id: 901, state: 'complete', exists: true, rel: 'FoX-20261204/18.2.jpg' });
+    let where = await handleResolveFolder({ name: 'FoX-20261204', files: ['18.1.jpg', '18.2.jpg', 'other.jpg'] });
+    T('Q: a folder inside Downloads is found through the browser\'s download history', where.rel === 'FoX-20261204', where);
+    T('Q: the tiny check file is deleted again', downloads.removed.includes('FoX Flow/fox-folder-check.txt') && store.local['fx.downloadsRoot'] === DOWNLOADS_ROOT, [downloads.removed, store.local['fx.downloadsRoot']]);
+    where = await handleResolveFolder({ name: 'Pictures', files: ['a.jpg'] });
+    T('Q: a folder the browser does not know gives no path (FoX then uses its own folder)', where.rel === '', where);
+
+    // R. the hand-over from FoX 1.9: a 2K download it left half done
+    await fresh(makeFlow(4));
+    store.local.automationState = { dlFolderInfo: { folder: 'FoX-20261204-193615', img: '2k', project: 'https://flow.google.com/project/p1' },
+                                    dlDoneKeys: { ['k:' + UUID(1)]: true, ['k:' + UUID(2)]: true } };
+    reply = await go({ quality: '2K' });
+    T('R: the 2 pictures the old FoX already saved at 2K are skipped; the other 2 are downloaded', view.skipped === 2 && view.saved === 2 &&
+      flow.requests.map(r => r.id).join() === [UUID(3), UUID(4)].join() && logHas('The old FoX already saved 2'), [view.skipped, view.saved, flow.requests]);
+    await fresh(makeFlow(4));
+    store.local.automationState = { dlFolderInfo: { folder: 'X', img: '2k', project: 'https://flow.google.com/project/ANOTHER' }, dlDoneKeys: { ['k:' + UUID(1)]: true } };
+    reply = await go({ quality: '2K' });
+    T('R: the old list of another project is not used', view.skipped === 0 && view.saved === 4, [view.skipped, view.saved]);
+
+    // S. a repeated request that is answered twice: the second copy is thrown away
+    await fresh(makeFlow(2, { behave: (id, attempt) => (id === UUID(1) ? (attempt === 1 ? { after: 152000 } : { after: 6000 }) : { after: 3000 }) }));
+    reply = await go({ quality: '2K' }, 60 * MIN);
+    const copies = downloads.files.filter(d => d.url && d.url.endsWith(UUID(1)));
+    T('S: two answers for one picture leave one file; the copy is removed', copies.length === 2 && named().filter(n => /Pic 1/.test(n)).length === 1 && view.saved === 2 && view.failed === 0,
+      [copies.map(d => [d.rel, d.state, d.exists]), named()]);
+
+    // V. review fixes ─────────────────────────────────────────────────────────────────
+    // two presses on Download at the same moment
+    await fresh(makeFlow(3));
+    await handleCheck({ tabId: 1 });   // with a fresh check, a start reaches its first wait without changing the status
+    const both = await Promise.all([handleStart({ tabId: 1, quality: '1K', naming: 'title' }), handleStart({ tabId: 1, quality: '1K', naming: 'title' })]);
+    const during = await handleCheck({ tabId: 1 });
+    while (run) await pause(500);
+    T('V: two starts at once: one runs, the other is refused; a Check during the run is refused too',
+      both.filter(b => b.ok).length === 1 && !during.ok && flow.requests.length === 3 && view.status === 'done' && named().length === 3, [both, during, flow.requests.length, view.status]);
+
+    // Flow's list of sizes could not be read
+    await fresh(makeFlow(2, { offered: [] }));
+    reply = await go({ quality: '4K' });
+    T('V: sizes unknown: FoX does not ask for 4K blindly', !reply.ok && /blindly/.test(reply.error) && flow.requests.length === 0, reply);
+    reply = await go({ quality: '1K' });
+    T('V: sizes unknown: 1K (the picture itself) is still downloaded', reply.ok && view.saved === 2, [reply, view.saved]);
+
+    // credits: what the user agreed to is the ceiling for every picture
+    await fresh(makeFlow(3, { offered: [{ label: '1K' }, { label: '4K', credits: 20 }], behave: (id) => (id === UUID(2) ? { code: 'credits', credits: 50 } : { after: 3000 }) }));
+    reply = await go({ quality: '4K', creditsOk: true });
+    T('V: every request carries the price the user agreed to (20), never more', flow.requests.length === 2 && flow.requests.every(r => r.maxCredits === 20), flow.requests);
+    T('V: a picture that would cost more stops the run; nothing was pressed for it', view.status === 'error' && /50 credits/.test(view.message) && view.saved === 1, [view.status, view.message, view.saved]);
+    await fresh(makeFlow(2));
+    reply = await go({ quality: '2K' });
+    T('V: without a yes the ceiling is 0 credits', flow.requests.every(r => r.maxCredits === 0), flow.requests);
+
+    // Stop while the menu did not open: no second try
+    await fresh(makeFlow(3, { behave: () => { handleStop(); return { code: 'menu-did-not-open' }; } }));
+    reply = await go({ quality: '2K' });
+    T('V: Stop before a second try: Flow is not asked again', flow.requests.length === 1 && view.status === 'stopped', [flow.requests.length, view.status]);
+
+    // the browser could not finish saving
+    await fresh(makeFlow(2, { behave: (id) => (id === UUID(1) ? { after: 2000, interrupt: true } : { after: 2000 }) }));
+    reply = await go({ quality: '2K' });
+    T('V: a file the browser could not save: reported as that, not asked again, no 30 minute rest',
+      flow.requests.filter(r => r.id === UUID(1)).length === 1 && /browser could not save/.test(view.failures[0].why) && pace.restUntil === 0 && view.saved === 1, [flow.requests, view.failures, pace.restUntil]);
+
+    // one request answered with two files at almost the same moment
+    await fresh(makeFlow(2, { behave: () => ({ after: 2000, twice: true }) }));
+    reply = await go({});
+    T('V: two files for one picture arriving together leave one file each (no "name (1).jpg")', JSON.stringify(named()) === JSON.stringify(['FoX Flow/My Project 1K/Pic 1.jpg', 'FoX Flow/My Project 1K/Pic 2.jpg']) && view.saved === 2, named());
+    T('V: a normal run teaches FoX where Downloads is', store.local['fx.downloadsRoot'] === DOWNLOADS_ROOT, store.local['fx.downloadsRoot']);
+
+    // no ids in file names: picture 1 never came, its file shows up while picture 2 is awaited
+    const lateNoId = () => downloads.arrive({ url: 'blob:https://flow.google.com/late-one', referrer: 'https://flow.google.com/', filename: 'download.jpg' });
+    await fresh(makeFlow(3, { behave: id => { if (id === UUID(2)) setTimeout(lateNoId, 5000); return id === UUID(1) ? { never: true } : { after: 20000 }; } }));
+    reply = await go({});
+    await pause(30000);   // the last file comes after the run has ended
+    const onDisk = downloads.files.filter(d => /flow\.google\.com/.test(d.url) && d.state === 'complete' && d.exists);
+    T('V: without ids in file names a late file shifts the names, but no file is ever deleted: all 3 files Flow sent are on disk',
+      onDisk.length === 3 && downloads.removed.length === 0 && named().length === 2, [onDisk.map(d => d.rel), downloads.removed, named()]);
+    T('V: …and after a picture that never came, the next one is held back for a minute', flow.requests[2].at - flow.requests[1].at >= 60000 + 60000, flow.requests.map(r => r.at - flow.requests[0].at));
+
+    // no ids in file names: picture 1 never came; then two files arrive at once while picture 2 is awaited
+    await fresh(makeFlow(2, { behave: id => (id === UUID(1) ? { never: true } : { after: 5000, twice: true }) }));
+    reply = await go({});
+    T('V: two files at once while an earlier picture is still missing: the second is kept for that picture, not deleted, and the log says FoX had to guess',
+      named().length === 2 && downloads.removed.length === 0 && view.saved === 2 && view.failed === 0 && logHas('had to guess'), [named(), downloads.removed, view.saved, view.failed]);
+
+    // Check reads the sizes from another picture when the newest has no Download
+    await fresh(makeFlow(4));
+    const realRequest = flow.request;
+    flow.request = async arg => (arg.probe && arg.id === UUID(4) ? { ok: false, code: 'no-download-item', seen: 'menu: Rename ; Delete' } : realRequest(arg));
+    reply = await handleCheck({ tabId: 1 });
+    T('V: what Check saw is kept on this computer (for the diagnosis): both tries, with the reason of the first',
+      store.local['fx.diag'] && store.local['fx.diag'].tried.length === 2 && store.local['fx.diag'].tried[0].code === 'no-download-item' && store.local['fx.diag'].tried[1].ok === true &&
+      store.local['fx.diag'].pictures === 4 && store.local['fx.lastLog'] && store.local['fx.lastLog'].log.length > 0, store.local['fx.diag']);
+    T('V: the newest picture has no Download: the sizes are read from the next one', reply.ok && view.scan.offered.length === 3 && view.scan.probeProblem === '' && view.message === '', [view.scan.offered, view.scan.probeProblem]);
+    flow.request = async arg => (arg.probe ? { ok: false, code: 'menu-did-not-open', seen: 'pressed "More options|more_vert"; menus on the page: 0' } : realRequest(arg));
+    reply = await handleCheck({ tabId: 1 });
+    T('V: the menu cannot be read at all: Check says so, with what FoX saw, in the panel and in the log',
+      view.scan.offered.length === 0 && /could not read Flow's Download menu/.test(view.message) && /menu-did-not-open/.test(view.message) && logHas('COULD NOT BE READ: menu-did-not-open'), [view.message]);
+    reply = await go({ quality: '2K' });
+    T('V: …and the refusal to ask for 2K blindly carries the same clue', !reply.ok && /What FoX saw: menu-did-not-open/.test(reply.error), reply);
+
+    // Stop during Check
+    await fresh(makeFlow(2));
+    flow.scan = async () => ({ ok: false, code: 'cancelled' });
+    reply = await handleCheck({ tabId: 1 });
+    T('V: a stopped check says it was stopped', !reply.ok && /stopped/.test(reply.error) && view.status === 'idle', reply);
+
+    // T. no project open
+    await fresh(makeFlow(2));
+    flow.path = '/';
+    reply = await go({});
+    T('T: without a Flow project the user is told what to open', !reply.ok && /Open a Flow project/.test(reply.error), reply);
+
+    // U. Check
+    await fresh(makeFlow(7, { offered: [{ label: '1K' }, { label: '2K' }, { label: '4K', disabled: true }] }));
+    reply = await handleCheck({ tabId: 1 });
+    T('U: Check reports the count, a sample of titles and what Flow offers', reply.ok && view.scan.count === 7 && view.scan.titled === 7 && view.scan.sample.length === 4 &&
+      view.scan.offered.map(q => q.label + (q.disabled ? '-' : '')).join() === '1K,2K,4K-' && view.project === 'My Project', view.scan);
+  } catch (e) { T('engine test threw', false, String((e && e.stack) || e).slice(0, 400)); }
+  finish();
+})();
+</script>

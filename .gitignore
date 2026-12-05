@@ -1,18 +1,18 @@
-# The pristine third-party extension this build was derived from. Kept on disk
-# for diffing, never committed — it is the original author's code, not ours.
-reference/
-
 # OS / editor noise
 Thumbs.db
 desktop.ini
 .DS_Store
 .vscode/
 *.swp
-
-# Python bytecode from tools/
 __pycache__/
 *.pyc
 
-# Throw-away output of tests/pace (browser profiles, built test pages, mutation copies)
-tests/pace/.*/
-tests/pace/.page_out.txt
+# Throw-away output of the tests (browser profiles, downloaded test files)
+tests/.*/
+tests/.page_out.txt
+
+# Release packages are built locally and attached to GitHub releases
+dist/
+
+# Local backup of the 1.x app (kept on the owner's computer only)
+old-fox-*.zip

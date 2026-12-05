@@ -1,24 +1,19 @@
 {
   "manifest_version": 3,
-  "name": "FoX Google Flow Easy",
-  "version": "1.9.0",
-  "description": "Batch-automate Google Flow image generation: queue prompts, name each output yourself with 1.1 || your prompt, and auto-download every result.",
+  "name": "FoX Flow Downloader",
+  "version": "2.0.3",
+  "description": "Download every picture of a Google Flow project (made by Flow's Agent or by you) at 1K, 2K or 4K, named by its Flow title.",
   "permissions": [
     "storage",
-    "unlimitedStorage",
-    "activeTab",
-    "notifications",
-    "alarms",
     "scripting",
     "sidePanel",
     "downloads",
-    "debugger",
     "power"
   ],
   "host_permissions": [
+    "*://flow.google.com/*",
     "*://labs.google/*",
-    "*://*.labs.google/*",
-    "*://flow.google.com/*"
+    "*://*.labs.google/*"
   ],
   "action": {
     "default_icon": {
@@ -26,24 +21,11 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     },
-    "default_title": "FoX Google Flow Easy"
+    "default_title": "FoX Flow Downloader"
   },
   "side_panel": {
     "default_path": "sidepanel/sidepanel.html"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "*://labs.google/*",
-        "*://*.labs.google/*",
-        "*://flow.google.com/*"
-      ],
-      "js": [
-        "content/content.js"
-      ],
-      "run_at": "document_idle"
-    }
-  ],
   "background": {
     "service_worker": "background/background.js"
   },

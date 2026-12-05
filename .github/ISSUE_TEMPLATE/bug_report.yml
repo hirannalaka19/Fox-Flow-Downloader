@@ -1,0 +1,42 @@
+name: Something does not work
+description: FoX did not find the pictures, did not download, or named files wrongly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Flow changes its page from time to time, and the log line after **Check** is usually all that is needed to fix FoX.
+  - type: input
+    id: version
+    attributes:
+      label: FoX version
+      description: Shown on FoX's card in chrome://extensions (for example 2.0.3).
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options: [Chrome, Edge, Other Chromium browser]
+    validations:
+      required: true
+  - type: input
+    id: size
+    attributes:
+      label: Size you picked
+      placeholder: 1K, 2K or 4K
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what FoX showed.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: In FoX, open **Log → Copy** and paste it here. Remove anything you don't want to share (picture titles, project names).
+      render: text
+    validations:
+      required: true

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs every human-pace test against the extension in this repo. Needs Google Chrome and Python 3
-# (set CHROME / PY to override the paths). Exit code 0 = everything passed.
+# Runs every test of FoX Flow Downloader. Needs Google Chrome; "--edge" also runs the real-browser
+# test (needs Microsoft Edge and Python 3). Set CHROME / PY to override the paths. Exit 0 = all passed.
 HERE="$(cd "$(dirname "$0")" && pwd -W 2>/dev/null || pwd)"
 CHROME="${CHROME:-C:/Program Files/Google/Chrome/Application/chrome.exe}"
 PY="${PY:-python}"
@@ -22,14 +22,10 @@ page() {   # page.html  virtual-time-ms  deadline-s
   [ "$a" != "$b" ] && fail=1
 }
 
-page core_test.html 30000 60
-page engine_test.html 300000 110
-page sim_test.html 1800000 120
-page rates_test.html 3000000 120
-page collector_test.html 30000 60
-page aspect_test.html 60000 60
-if "$PY" "$HERE/build_panel_test.py" > /dev/null 2>&1; then page .panel-test/sidepanel/paneltest.html 30000 60
-else echo "build_panel_test.py: FAILED to build the panel test page"; fail=1; fi
+page naming_test.html 10000 60
+page page_test.html 400000 120
+page engine_test.html 40000000 180
+page panel_test.html 60000 60
 if [ "$1" = "--edge" ]; then
   "$PY" "$HERE/load_test.py" > "$HERE/.page_out.txt" 2>&1 || fail=1
   echo "load_test.py (real Edge): $(grep '^RESULT' "$HERE/.page_out.txt" || echo 'NO RESULT')"

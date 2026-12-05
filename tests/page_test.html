@@ -1,0 +1,292 @@
+<!doctype html><meta charset="utf-8">
+<style>
+  body { margin: 0; font: 13px sans-serif; }
+  flow-grid-tile-container, flow-image-tile, flow-video-tile, flow-snackbar { display: block; }
+  .ico { font-family: 'Material Symbols Outlined', sans-serif; }
+</style>
+<pre id="o">pending</pre>
+<div id="stage"></div>
+<script src="harness.js"></script>
+<script src="../extension/page/flow-page.js"></script>
+<script>
+// The REAL page script (extension/page/flow-page.js) on a fake Flow page built here.
+const PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const stage = document.getElementById('stage');
+const page = window.__foxPage;
+let clicked = [];        // what "Flow" was asked to download: { id, q }
+let dialogButtons = 0;   // presses on buttons inside a Flow dialog (must stay 0)
+let overlay = null;
+const el = (tag, attrs, html) => { const e = document.createElement(tag); for (const k in (attrs || {})) e.setAttribute(k, attrs[k]); if (html != null) e.innerHTML = html; return e; };
+const icon = name => '<mat-icon class="ico">' + name + '</mat-icon>';
+
+function closeOverlay() { if (overlay) overlay.querySelectorAll('.panel, .cdk-overlay-backdrop').forEach(x => x.remove()); document.querySelectorAll('[aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false')); }
+
+// Flow's menu (Angular Material style): ⋮ → panel with "Download" → second panel with the qualities.
+// Escape does NOT close it (as in the real Flow); a click on the backdrop does.
+let panelSeq = 0;
+function openPanel(trigger, items) {
+  const id = 'panel' + (++panelSeq);
+  const panel = el('div', { role: 'menu', id, class: 'panel mat-mdc-menu-panel', style: 'position:fixed;left:400px;top:' + (40 + panelSeq % 5 * 30) + 'px;width:200px;background:#333;color:#fff' });
+  for (const it of items) panel.appendChild(it);
+  if (!overlay.querySelector('.cdk-overlay-backdrop')) {
+    const backdrop = el('div', { class: 'cdk-overlay-backdrop cdk-overlay-transparent-backdrop', style: 'position:fixed;inset:0' });
+    backdrop.addEventListener('click', closeOverlay);
+    overlay.appendChild(backdrop);
+  }
+  overlay.appendChild(panel);
+  trigger.setAttribute('aria-controls', id);
+  trigger.setAttribute('aria-expanded', 'true');
+}
+function menuItem(html, attrs, onClick) {
+  // classes as on the real Flow page (2026-12-04): "tooltip-disabled" is on EVERY entry and means nothing
+  const given = attrs || {};
+  const cls = 'mat-mdc-menu-item mat-focus-indicator mat-mdc-menu-trigger mat-mdc-tooltip-trigger mat-mdc-tooltip-disabled ' + (given.class || '');
+  const item = el('button', Object.assign({ role: 'menuitem', 'mat-menu-item': '', style: 'display:block;width:100%;height:28px' }, given, { class: cls.trim() }), html);
+  if (onClick) item.addEventListener('click', onClick);
+  return item;
+}
+
+// opts: count, virtual (only cards near the screen exist), more (cards that appear once the bottom is reached),
+//       qualities, onQuality(id, q) (returns true to open a dialog), direct (Download saves at once), video (ids of videos)
+function buildFlow(opts) {
+  const o = Object.assign({ count: 9, qualities: [['1K', 'Original'], ['2K', 'Upscaled'], ['4K', 'Upscaled', 'off']], video: [] }, opts);
+  stage.innerHTML = ''; clicked = []; dialogButtons = 0;
+  overlay = el('div', { class: 'cdk-overlay-container' });
+  const scroller = el('div', { class: 'cdk-virtual-scrollable', style: 'height:600px;overflow-y:auto;position:relative;width:960px' });
+  const spacer = el('div', { style: 'position:relative' });
+  scroller.appendChild(spacer); stage.appendChild(scroller); stage.appendChild(overlay);
+  const model = { total: o.count, grown: false, scroller };
+  const ROW = 200, COLS = 3;
+
+  function makeTile(n) {   // n = 1 is the newest (top-left)
+    const id = UUID(model.total - n + 1);
+    const row = Math.floor((n - 1) / COLS), col = (n - 1) % COLS;
+    const tile = el('flow-grid-tile-container', { 'aria-label': 'Title ' + (model.total - n + 1), 'data-n': n,
+      style: 'position:absolute;left:' + col * 310 + 'px;top:' + row * ROW + 'px;width:300px;height:180px' });
+    const inner = el(o.video.includes(n) ? 'flow-video-tile' : 'flow-image-tile');
+    inner.appendChild(el('img', { 'data-media-id': id, src: PX, alt: 'Generated image', style: 'width:300px;height:170px' }));
+    const more = el('button', { 'aria-label': 'More options', 'aria-haspopup': 'menu', style: 'position:absolute;right:4px;top:4px;width:28px;height:28px' }, icon('more_vert'));
+    more.addEventListener('click', () => {
+      const download = menuItem(icon('download') + '<span class="label">Download</span>',
+        Object.assign(o.direct ? {} : { 'aria-haspopup': 'menu', class: 'mat-mdc-menu-item-submenu-trigger' + (o.looksDisabled ? ' hover:not-disabled' : '') },
+                      o.looksDisabled || o.dead ? { 'aria-disabled': 'true' } : {}), () => {
+        if (o.dead) return;   // really disabled: nothing happens
+        if (o.direct) { clicked.push({ id, q: 'direct' }); closeOverlay(); return; }
+        openPanel(download, o.qualities.map(([label, caption, off, extra, realOff]) =>
+          menuItem('<span class="label">' + label + '</span><span class="caption">' + caption + '</span>' + (off ? '<a href="https://one.google.com/x">Upgrade</a>' : '') + (extra || ''),
+                   realOff ? { disabled: 'true', tabindex: '-1' } : off ? { 'aria-disabled': 'true', class: 'mat-mdc-menu-item-disabled' } : {}, () => {
+            clicked.push({ id, q: label });
+            if (o.onQuality && o.onQuality(id, label)) {
+              const dlg = el('div', { role: 'dialog', style: 'position:fixed;left:300px;top:200px;width:300px;height:120px;background:#fff' }, 'Upscaling uses 50 credits. <button id="buy">Buy credits</button><button id="yes">Continue</button>');
+              dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => dialogButtons++));
+              overlay.appendChild(dlg);
+            }
+            closeOverlay();
+          })));
+      });
+      openPanel(more, [menuItem(icon('edit') + '<span class="label">Rename</span>'), download, menuItem(icon('delete') + '<span class="label">Delete</span>')]);
+    });
+    tile.appendChild(inner); tile.appendChild(more);
+    return tile;
+  }
+
+  function render() {
+    const rows = Math.ceil(model.total / COLS);
+    spacer.style.height = rows * ROW + 'px';
+    const from = o.virtual ? Math.max(0, Math.floor((scroller.scrollTop - 250) / ROW)) : 0;
+    const to = o.virtual ? Math.min(rows - 1, Math.floor((scroller.scrollTop + 600 + 250) / ROW)) : rows - 1;
+    const want = new Set();
+    for (let r = from; r <= to; r++) for (let c = 0; c < COLS; c++) { const n = r * COLS + c + 1; if (n <= model.total) want.add(n); }
+    for (const t of [...spacer.children]) if (!want.has(Number(t.dataset.n)) || t.dataset.total !== String(model.total)) t.remove();
+    for (const n of want) if (!spacer.querySelector('[data-n="' + n + '"]')) { const t = makeTile(n); t.dataset.total = String(model.total); spacer.appendChild(t); }
+    if (o.more && !model.grown && scroller.scrollTop + 600 >= scroller.scrollHeight - 4) { model.grown = true; setTimeout(() => { model.total += o.more; }, 700); }
+  }
+  render();
+  model.timer = setInterval(render, 40);
+  return model;
+}
+const stop = model => clearInterval(model.timer);
+
+(async () => {
+  try {
+    // ── finding the pictures ──
+    let m = buildFlow({ count: 9 });
+    let scan = await page.scan();
+    T('scan: 9 pictures, newest first, with Flow\'s ids and titles',
+      scan.ok && scan.structured && scan.items.length === 9 && scan.items[0].id === UUID(9) && scan.items[8].id === UUID(1) && scan.items[0].title === 'Title 9', scan.items && scan.items.slice(0, 2));
+    stop(m);
+
+    m = buildFlow({ count: 40, virtual: true });
+    m.scroller.scrollTop = 400;
+    scan = await page.scan();
+    T('scan: a long grid that only draws the cards near the screen is walked to the end (40 of 40, in grid order)',
+      scan.items.length === 40 && scan.items.map(i => i.id).join() === Array.from({ length: 40 }, (_, i) => UUID(40 - i)).join(), [scan.items.length, scan.items.slice(0, 4).map(i => i.id)]);
+    T('scan: the page is scrolled back to where the user was', m.scroller.scrollTop === 400, m.scroller.scrollTop);
+    stop(m);
+
+    m = buildFlow({ count: 12, virtual: true, more: 6 });
+    scan = await page.scan();
+    T('scan: older pictures that Flow loads only at the bottom are found too (12 + 6)', scan.items.length === 18, scan.items.length);
+    stop(m);
+
+    m = buildFlow({ count: 6, video: [2] });
+    scan = await page.scan();
+    T('scan: videos are left out', scan.items.length === 5 && !scan.items.some(i => i.id === UUID(5)), scan.items.map(i => i.id));
+    stop(m);
+
+    // ── Flow's menu ──
+    m = buildFlow({ count: 40, virtual: true });
+    scan = await page.scan();
+    const old = scan.items[39];   // far down, not drawn now
+    let r = await page.request({ id: old.id, top: old.top, probe: true });
+    T('probe: reads 1K, 2K and a greyed-out 4K, and downloads nothing',
+      r.ok && r.offered.map(q => q.label + (q.disabled ? '-' : '') + (q.upsell ? 'u' : '')).join() === '1K,2K,4K-u' && clicked.length === 0, [r, clicked]);
+    T('probe: the menu is closed again (Flow\'s menu ignores Escape; its backdrop is pressed)', !document.querySelector('.panel'), document.querySelectorAll('.panel').length);
+    r = await page.request({ id: old.id, top: old.top, quality: '2K' });
+    T('request 2K: a picture far down is brought on screen and exactly its 2K is pressed', r.ok && r.label === '2K' && JSON.stringify(clicked) === JSON.stringify([{ id: old.id, q: '2K' }]), [r, clicked]);
+    clicked = [];
+    r = await page.request({ id: scan.items[0].id, top: scan.items[0].top, quality: '4K' });
+    T('request 4K when it is greyed out: nothing is pressed, "Upgrade" is never touched', !r.ok && r.code === 'not-available' && clicked.length === 0, [r, clicked]);
+    r = await page.request({ id: UUID(999), top: 0, quality: '1K' });
+    T('request for a picture that is gone: reported, nothing pressed', !r.ok && r.code === 'gone' && clicked.length === 0, r);
+    T('nothing is written into Flow\'s page', !document.querySelector('[data-fox-t], [data-fox-bridge], [data-fox-exit]') && ![...stage.querySelectorAll('*')].some(e => [...e.attributes].some(a => /^data-fox/.test(a.name))), 0);
+    stop(m);
+
+    m = buildFlow({ count: 3, qualities: [['1K', 'Original'], ['4K', 'Upscaled · 20 credits']], onQuality: () => true });
+    scan = await page.scan();
+    r = await page.request({ id: scan.items[0].id, top: 0, probe: true });
+    T('probe: credits written on a quality are read', r.ok && r.offered[1].credits === 20 && !r.offered[1].disabled, r.offered);
+    r = await page.request({ id: scan.items[0].id, top: 0, quality: '4K', maxCredits: 0 });
+    T('a size with a price is not pressed unless the user agreed to that price', !r.ok && r.code === 'credits' && r.credits === 20 && clicked.length === 0 && !document.querySelector('.panel'), [r, clicked]);
+    r = await page.request({ id: scan.items[0].id, top: 0, quality: '4K', maxCredits: 20 });
+    T('a question from Flow after the press: reported with its text; no button in it is pressed', !r.ok && r.code === 'dialog' && /50 credits/.test(r.text) && dialogButtons === 0, [r, dialogButtons]);
+    stop(m);
+
+    // the user's real menu: 1K and 2K open, 4K switched off with disabled="true" (no "Upgrade" text)
+    m = buildFlow({ count: 3, qualities: [['1K', 'Original size'], ['2K', 'Upscaled'], ['4K', 'Upscaled', '', '', 'real-off']] });
+    scan = await page.scan();
+    r = await page.request({ id: scan.items[0].id, top: 0, probe: true });
+    T('real Flow menu: 1K and 2K are open, 4K is switched off; "tooltip-disabled" on every entry is ignored',
+      r.ok && r.offered.map(q => q.label + (q.disabled ? '-' : '+')).join() === '1K+,2K+,4K-', r.offered);
+    r = await page.request({ id: scan.items[0].id, top: 0, quality: '2K' });
+    T('real Flow menu: 2K is pressed', r.ok && clicked.length === 1 && clicked[0].q === '2K', [r, clicked]);
+    r = await page.request({ id: scan.items[0].id, top: 0, quality: '4K' });
+    T('real Flow menu: the switched-off 4K is not pressed', !r.ok && r.code === 'not-available' && clicked.length === 1, [r, clicked]);
+    stop(m);
+
+    m = buildFlow({ count: 3, looksDisabled: true });
+    scan = await page.scan();
+    r = await page.request({ id: scan.items[0].id, top: 0, probe: true });
+    T('a Download entry that only LOOKS disabled (attribute, class name) but opens its list: the sizes are read',
+      r.ok && r.offered.map(q => q.label).join() === '1K,2K,4K' && clicked.length === 0, [r.ok, r.code, r.offered]);
+    T('the probe also reports what FoX saw: the card, the ⋮ button, the menu entries, the sizes',
+      r.detail && r.detail.tile.length > 2 && /More options/.test(r.detail.more) && r.detail.items.length === 3 && /aria-disabled="true"/.test(r.detail.download) && r.detail.sizes.length === 3, r.detail);
+    r = await page.request({ id: scan.items[0].id, top: 0, quality: '2K' });
+    T('…and 2K is downloaded through it', r.ok && clicked.length === 1 && clicked[0].q === '2K', [r, clicked]);
+    stop(m);
+
+    m = buildFlow({ count: 3, dead: true });
+    scan = await page.scan();
+    r = await page.request({ id: scan.items[0].id, top: 0, probe: true });
+    T('a Download entry that is really disabled (nothing opens): reported as disabled, with what it looks like',
+      !r.ok && r.code === 'download-disabled' && /aria-disabled="true"/.test(r.seen) && clicked.length === 0 && !document.querySelector('.panel'), r);
+    stop(m);
+
+    m = buildFlow({ count: 3, direct: true });
+    scan = await page.scan();
+    r = await page.request({ id: scan.items[1].id, top: 0, probe: true });
+    T('a Flow without a quality list: the probe says so and saves nothing', r.ok && r.direct === true && clicked.length === 0, [r, clicked]);
+    r = await page.request({ id: scan.items[1].id, top: 0, quality: '1K' });
+    T('…and a request presses Download once', r.ok && r.direct === true && clicked.length === 1 && clicked[0].q === 'direct', [r, clicked]);
+    stop(m);
+
+    // ── notices ──
+    stage.innerHTML = '<flow-snackbar style="position:fixed;left:10px;top:10px;width:300px;height:30px">' + icon('error') + '<span class="label">Upscaling failed</span></flow-snackbar>' +
+      '<div role="alert" style="width:300px;height:60px">' + 'All 16 images in Part 2 have been generated successfully. '.repeat(6) + '</div>' +
+      '<flow-snackbar style="display:none">hidden one</flow-snackbar>';
+    const notes = page.notices();
+    T('notices: a short Flow message is read without its icon name; a long chat text and a hidden one are not', JSON.stringify(notes) === JSON.stringify(['Upscaling failed']), notes);
+
+    // ── an older-style page: no ids on the pictures, a ⋮ drawn over the picture, plain menu roles ──
+    stage.innerHTML = ''; clicked = [];
+    const grid = el('div', { style: 'position:relative;width:960px;height:420px' });
+    [1, 2, 3].forEach((n, i) => {
+      const card = el('div', { style: 'position:absolute;left:' + i * 310 + 'px;top:20px;width:300px;height:170px' });
+      card.appendChild(el('img', { src: PX + '?name=' + UUID(n), style: 'width:300px;height:170px' }));
+      const more = el('button', { style: 'position:absolute;right:6px;top:6px;width:30px;height:30px' }, '<span class="ico">more_vert</span>');
+      more.addEventListener('click', () => {
+        const menu = el('div', { role: 'menu', class: 'panel', style: 'position:fixed;left:500px;top:300px;width:200px' });
+        const dl = el('div', { role: 'menuitem', style: 'height:26px' }, '<span class="ico">download</span>Download');
+        dl.addEventListener('mouseover', () => {
+          if (menu.querySelector('.q')) return;
+          for (const q of ['1K Original size', '2K Upscaled']) {
+            const row = el('div', { role: 'menuitem', class: 'q', style: 'height:26px' }, q);
+            row.addEventListener('click', () => { clicked.push({ id: UUID(n), q }); menu.remove(); });
+            menu.appendChild(row);
+          }
+        });
+        menu.appendChild(dl);
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') menu.remove(); }, { once: true });
+        stage.appendChild(menu);
+      });
+      card.appendChild(more); grid.appendChild(card);
+    });
+    grid.appendChild(el('img', { src: PX + '?name=avatar-small', style: 'position:absolute;left:0;top:300px;width:40px;height:40px' }));
+    stage.appendChild(grid);
+    scan = await page.scan();
+    T('older page: pictures are found by size, ids come from their addresses', scan.ok && scan.structured === false && scan.items.map(i => i.id).join() === [UUID(1), UUID(2), UUID(3)].join(), scan.items);
+    r = await page.request({ id: UUID(2), top: scan.items[1].top, quality: '1K', structured: false });
+    T('older page: ⋮ → Download (opened by hover) → 1K is pressed for the right picture', r.ok && clicked.length === 1 && clicked[0].id === UUID(2) && /^1K/.test(clicked[0].q), [r, clicked]);
+
+    // ── a React-style Flow page (menus built like Radix UI), as the user's Flow behaved on 2026-12-04:
+    //    the ⋮ button exists only while the card is hovered and opens on "mouse button DOWN" (a plain
+    //    click does nothing); "Download" opens its list on mouse movement or on a click; a size is
+    //    chosen by a click (and a mouse-up without a mouse-down also chooses it, as Radix does) ──
+    stage.innerHTML = ''; clicked = [];
+    const rgrid = el('div', { style: 'position:relative;width:960px;height:420px' });
+    const closeRadix = () => stage.querySelectorAll('.rmenu').forEach(x => x.remove());
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRadix(); }, true);
+    [1, 2, 3].forEach((n, i) => {
+      const card = el('div', { style: 'position:absolute;left:' + i * 310 + 'px;top:20px;width:300px;height:170px' });
+      card.appendChild(el('img', { src: PX + '?name=' + UUID(n), style: 'width:300px;height:170px' }));
+      const more = el('button', { 'aria-haspopup': 'menu', 'aria-expanded': 'false', style: 'position:absolute;right:6px;top:6px;width:30px;height:30px;display:none' }, '<span class="ico">more_vert</span>');
+      card.addEventListener('mouseover', () => { more.style.display = 'block'; });
+      more.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        const menu = el('div', { role: 'menu', class: 'rmenu', 'data-radix-menu-content': '', style: 'position:fixed;left:500px;top:260px;width:200px' });
+        const sub = el('div', { role: 'menuitem', 'aria-haspopup': 'menu', style: 'height:26px' }, '<span class="ico">download</span>Download');
+        const openSub = () => {
+          if (stage.querySelector('.rsub')) return;
+          const list = el('div', { role: 'menu', class: 'rmenu rsub', style: 'position:fixed;left:710px;top:260px;width:200px' });
+          for (const q of ['1K Original size', '2K Upscaled', '4K Upscaled']) {
+            const row = el('div', { role: 'menuitem', style: 'height:26px' }, q);
+            let down = false;
+            row.addEventListener('pointerdown', () => { down = true; });
+            row.addEventListener('pointerup', () => { if (!down) row.click(); });
+            row.addEventListener('click', () => { clicked.push({ id: UUID(n), q }); closeRadix(); });
+            list.appendChild(row);
+          }
+          stage.appendChild(list);
+        };
+        sub.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') openSub(); });
+        sub.addEventListener('click', openSub);
+        menu.appendChild(el('div', { role: 'menuitem', style: 'height:26px' }, '<span class="ico">edit</span>Rename'));
+        menu.appendChild(sub);
+        stage.appendChild(menu);
+      });
+      card.appendChild(more); rgrid.appendChild(card);
+    });
+    stage.appendChild(rgrid);
+    scan = await page.scan();
+    r = await page.request({ id: UUID(3), top: scan.items[2].top, probe: true, structured: false });
+    T('React-style page: the ⋮ that needs a real mouse press opens; 1K, 2K and 4K are read; nothing is downloaded',
+      r.ok && r.offered.map(q => q.label).join() === '1K,2K,4K' && r.offered.every(q => !q.disabled) && clicked.length === 0 && !stage.querySelector('.rmenu'), [r, clicked]);
+    r = await page.request({ id: UUID(2), top: scan.items[1].top, quality: '4K', structured: false });
+    T('React-style page: 4K is chosen exactly once, for the right picture, and the menu is closed', r.ok && JSON.stringify(clicked) === JSON.stringify([{ id: UUID(2), q: '4K Upscaled' }]) && !stage.querySelector('.rmenu'), [r, clicked]);
+
+    const st = page.state();
+    T('state: tells whether the tab is visible and which page it shows', typeof st.visible === 'boolean' && typeof st.path === 'string', st);
+  } catch (e) { T('page test threw', false, String((e && e.stack) || e).slice(0, 400)); }
+  finish();
+})();
+</script>

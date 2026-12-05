@@ -1,0 +1,120 @@
+<!doctype html><meta charset="utf-8"><pre id="o">pending</pre>
+<iframe id="panel" style="width:360px;height:900px;border:0"></iframe>
+<script src="harness.js"></script>
+<script>
+// The REAL side panel (extension/sidepanel) in a frame, with a fake chrome.* behind it.
+const messages = [];          // what the panel sent to the service worker
+let onMessage = null;         // the panel's listener for state updates
+let replyTo = msg => ({ ok: true });
+let pickResult = null;        // what the folder picker returns (null = the user cancelled)
+const stored = {};
+const frame = document.getElementById('panel');
+
+function fakeChrome() {
+  return {
+    storage: { local: { get: async k => (k in stored ? { [k]: stored[k] } : {}), set: async o => Object.assign(stored, JSON.parse(JSON.stringify(o))) } },
+    runtime: { sendMessage: async msg => { messages.push(msg); return msg.type === 'getState' ? { ok: true, state: null } : replyTo(msg); },
+               onMessage: { addListener: fn => { onMessage = fn; } } },
+    tabs: { query: async q => (q.active ? [{ id: 7, url: 'https://flow.google.com/project/p1' }] : []),
+            onActivated: { addListener() {} }, onUpdated: { addListener() {} } }
+  };
+}
+const baseState = extra => Object.assign({ status: 'idle', message: '', project: 'My Project', scan: null, quality: '', folder: '', total: 0, saved: 0, skipped: 0, failed: 0,
+  current: null, wait: null, failures: [], log: [], startedAt: 0, finishedAt: 0 }, extra);
+const scanOf = (count, offered) => ({ count, titled: count, at: Date.now(), offered, sample: [{ number: 1, title: '24.1 TP-1' }, { number: 2, title: '24.2 TP-2' }, { number: 3, title: '' }, { number: count, title: 'Last' }] });
+
+frame.addEventListener('load', async () => {
+  const w = frame.contentWindow, d = w.document;
+  const $ = id => d.getElementById(id);
+  const push = async state => { onMessage({ type: 'state', state }); await pause(30); };
+  const click = async id => { $(id).click(); await pause(60); };
+  try {
+    await pause(200);
+    T('the panel finds the Flow project tab; Download waits for nothing else', /found/.test($('tab-line').textContent) && !$('check').disabled && !$('start').disabled, $('tab-line').textContent);
+    T('before a check it says files go to a new folder in Downloads', /new folder in Downloads/.test($('folder-line').textContent), $('folder-line').textContent);
+
+    await click('check');
+    T('Check asks the service worker to look at that tab', messages.some(m => m.type === 'check' && m.tabId === 7), messages);
+
+    await push(baseState({ scan: scanOf(40, [{ label: '1K' }, { label: '2K' }, { label: '4K', disabled: true, upsell: true }]) }));
+    T('after the check: the count and a preview of the file names', /40 pictures found/.test($('scan-line').textContent) &&
+      [...$('names').children].map(li => li.textContent).join('|') === '24.1 TP-1.jpg|24.2 TP-2.jpg|image 03.jpg|…|Last.jpg', [$('scan-line').textContent, [...$('names').children].map(li => li.textContent)]);
+    const q = label => d.querySelector('[data-quality="' + label + '"]');
+    T('4K is greyed out because Flow greys it out; 1K and 2K can be picked', q('4K').disabled && q('4K').classList.contains('off') && !q('1K').disabled && !q('2K').disabled && !q('2K').classList.contains('off'),
+      [q('1K').disabled, q('2K').disabled, q('4K').disabled, q('4K').className]);
+    q('2K').click(); await pause(40);
+    T('2K: the button says how many, the note says one every 45 s and about how long', $('start').textContent === 'Download 40 pictures at 2K' && /every 45 seconds/.test($('quality-note').textContent) && /about 30 min/.test($('quality-note').textContent),
+      [$('start').textContent, $('quality-note').textContent]);
+    T('the folder FoX will make is shown before the download', $('folder-line').textContent === 'Saves into: Downloads/FoX Flow/My Project 2K', $('folder-line').textContent);
+
+    $('naming').value = 'number'; $('naming').dispatchEvent(new w.Event('change')); await pause(40);
+    T('"Number + title" changes the preview', $('names').children[0].textContent === '01 - 24.1 TP-1.jpg', $('names').children[0].textContent);
+    $('newest').value = '10'; $('newest').dispatchEvent(new w.Event('input')); await pause(40);
+    T('"only the newest 10" changes the count on the button', $('start').textContent === 'Download 10 pictures at 2K', $('start').textContent);
+    T('the choices are remembered', stored['fx.settings'].quality === '2K' && stored['fx.settings'].naming === 'number' && stored['fx.settings'].newest === '10', stored['fx.settings']);
+
+    // "I already have some: choose the folder"
+    w.showDirectoryPicker = async () => { if (!pickResult) { const e = new Error('cancel'); e.name = 'AbortError'; throw e; } return pickResult; };
+    await click('have-pick');
+    T('cancelling the folder window changes nothing', $('have-line').hidden && $('message').textContent === '', $('message').textContent);
+    const dirOf = (name, files) => ({ name, entries: async function* () { for (const f of files) yield [f, { kind: 'file' }]; yield ['sub', { kind: 'directory' }]; } });
+    pickResult = dirOf('FoX-20261204', ['01 - 24.1 TP-1.jpg', '24.2 TP-2 (2).JPG', 'notes.txt']);
+    replyTo = msg => (msg.type === 'resolveFolder' ? { ok: true, rel: 'FoX-20261204' } : { ok: true });
+    await click('have-pick');
+    const asked = messages.find(m => m.type === 'resolveFolder');
+    T('a chosen folder: only its picture names are read (2 of 3 files), and FoX asks where the folder is', asked && asked.name === 'FoX-20261204' && asked.files.length === 2 && /2 pictures/.test($('have-line').textContent), [asked, $('have-line').textContent]);
+    T('a folder inside Downloads: the rest is saved into it, and the panel says so', /saved into this same folder/.test($('have-line').textContent) && $('folder-line').textContent === 'Saves into: Downloads/FoX-20261204 (the folder you chose)', [$('have-line').textContent, $('folder-line').textContent]);
+    await click('start');
+    const start = messages.filter(m => m.type === 'start').pop();
+    T('Download sends the tab, quality, names, newest, the folder\'s names and the folder',
+      start && start.tabId === 7 && start.quality === '2K' && start.naming === 'number' && start.newest === '10' && start.skipSaved === true &&
+      JSON.stringify(start.haveKeys) === JSON.stringify(['01 - 24.1 tp-1', '24.2 tp-2 (2)', '24.2 tp-2']) && start.haveFolder === 'FoX-20261204', start);
+    pickResult = dirOf('Elsewhere', ['a.jpg']);
+    replyTo = msg => (msg.type === 'resolveFolder' ? { ok: true, rel: '' } : { ok: true });
+    await click('have-pick');
+    T('a folder outside Downloads: FoX says the rest goes to its own new folder', /new folder in Downloads\/FoX Flow/.test($('have-line').textContent) && $('folder-line').textContent === 'Saves into: Downloads/FoX Flow/My Project 2K', [$('have-line').textContent, $('folder-line').textContent]);
+    await click('have-clear');
+    T('"Forget this folder" removes it', $('have-line').hidden && $('have-clear').hidden, 0);
+
+    // credits
+    replyTo = msg => (msg.type === 'start' && !msg.creditsOk ? { ok: false, code: 'credits', credits: 20, count: 10 } : { ok: true });
+    await click('start');
+    T('credits: FoX asks first and shows the total', !$('confirm').hidden && /20 credits/.test($('confirm-text').textContent) && /200 credits/.test($('confirm-text').textContent) && $('start').disabled, $('confirm-text').textContent);
+    await click('confirm-yes');
+    T('after "yes" the download is started with the permission', messages.filter(m => m.type === 'start').pop().creditsOk === true && $('confirm').hidden, messages.filter(m => m.type === 'start').pop());
+
+    // a run
+    await push(baseState({ status: 'running', scan: scanOf(40, [{ label: '2K' }]), quality: '2K', folder: 'FoX Flow/My Project 2K', total: 10, saved: 3, skipped: 1, failed: 1,
+      current: { name: '24.5 TP-5', phase: 'waiting', since: Date.now() - 12000 }, wait: null, failures: [{ name: '24.4 TP-4', why: 'Flow did not deliver the 2K file' }],
+      log: [{ t: Date.now(), kind: 'ok', msg: '24.3 TP-3 saved (2K)' }] }));
+    T('running: Stop replaces Download; counts, the bar, the current picture and the failure are shown',
+      $('start').hidden && !$('stop').hidden && $('counts').textContent === '3 of 10 saved · 1 already saved · 1 failed' && $('bar-fill').style.width === '50%' &&
+      /Waiting for Flow to deliver "24.5 TP-5" · 0:1/.test($('now').textContent) && /24.4 TP-4: Flow did not deliver/.test($('failures').textContent) && $('log').children.length === 1,
+      [$('counts').textContent, $('bar-fill').style.width, $('now').textContent, $('failures').textContent]);
+    T('running: the choices cannot be changed, and the chosen size does not look "not offered"', $('naming').disabled && $('newest').disabled && q('2K').disabled && !q('2K').classList.contains('off') && $('have-pick').disabled, q('2K').className);
+    await push(baseState({ status: 'running', scan: scanOf(40, [{ label: '2K' }]), total: 10, saved: 3, wait: { why: 'rest', until: Date.now() + 25 * 60000 } }));
+    T('resting: the panel says until when, and offers "Do not wait"', /Resting until/.test($('wait').textContent) && !$('skip-rest').hidden, $('wait').textContent);
+    await click('skip-rest');
+    T('"Do not wait" is sent', messages.some(m => m.type === 'skipRest'), 0);
+    await push(baseState({ status: 'running', scan: scanOf(40, [{ label: '2K' }]), total: 10, saved: 3, wait: { why: 'hidden', until: 0 } }));
+    T('hidden tab: the panel says to keep the Flow tab in front', /Flow tab is hidden/.test($('wait').textContent) && $('skip-rest').hidden, $('wait').textContent);
+    await click('stop');
+    T('Stop is sent', messages.some(m => m.type === 'stop'), 0);
+    await push(baseState({ status: 'done', scan: scanOf(40, [{ label: '2K' }]), total: 10, saved: 9, failed: 1, message: 'Finished. 9 saved, 1 failed. Folder: Downloads/FoX Flow/My Project 2K' }));
+    const fullLog = n => Array.from({ length: 300 }, (_, i) => ({ t: 1000 + i + n, kind: 'ok', msg: 'line ' + (i + n) }));
+    await push(baseState({ log: fullLog(0) }));
+    await push(baseState({ log: fullLog(5) }));
+    T('a full log (300 lines) still shows the newest line', $('log').children.length === 300 && /line 304$/.test($('log').lastElementChild.textContent), $('log').lastElementChild.textContent);
+    await push(baseState({ status: 'done', scan: scanOf(40, [{ label: '2K' }]), total: 10, saved: 9, failed: 1, message: 'Finished. 9 saved, 1 failed. Folder: Downloads/FoX Flow/My Project 2K' }));
+    T('finished: the message is shown and Download is back', /Finished\. 9 saved/.test($('message').textContent) && !$('start').hidden && $('stop').hidden, $('message').textContent);
+    T('texts from Flow are shown as text, never as HTML', (() => { onMessage({ type: 'state', state: baseState({ message: '<img src=x onerror=alert(1)>' }) }); return $('message').children.length === 0 && /<img/.test($('message').textContent); })(), $('message').innerHTML);
+  } catch (e) { T('panel test threw', false, String((e && e.stack) || e).slice(0, 400)); }
+  finish();
+});
+
+// the frame gets its chrome.* before the panel's own scripts run
+fetch('../extension/sidepanel/sidepanel.html').then(r => r.text()).then(html => {
+  const base = new URL('../extension/sidepanel/', location.href).href;
+  frame.srcdoc = html.replace('<head>', '<head><base href="' + base + '"><script>window.chrome = parent.fakeChrome();<\/script>');
+});
+</script>

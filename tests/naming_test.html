@@ -1,0 +1,60 @@
+<!doctype html><meta charset="utf-8"><pre id="o">pending</pre>
+<script src="harness.js"></script>
+<script src="../extension/shared/naming.js"></script>
+<script>
+// File names and "which download is ours" (extension/shared/naming.js).
+const N = window.FOX_NAMING;
+try {
+  T('a name with characters Windows refuses is made safe', N.sanitizeName('  24.25: TP-25 / "night" <city>?  ') === '24.25 TP-25 night city', N.sanitizeName('  24.25: TP-25 / "night" <city>?  '));
+  T('no leading or trailing dots and spaces; reserved names are changed', N.sanitizeName('..hidden. ') === 'hidden' && N.sanitizeName('CON') === '_CON' && N.sanitizeName('') === '', [N.sanitizeName('..hidden. '), N.sanitizeName('CON')]);
+  T('a long name is cut', N.sanitizeName('x'.repeat(200), 70).length === 70, N.sanitizeName('x'.repeat(200), 70).length);
+
+  T('a Flow project address is recognised; other pages are not',
+    N.isProjectUrl('https://flow.google.com/project/06d6b8bf-63e3?x=1') && N.isProjectUrl('https://labs.google/fx/tools/flow/project/abc') &&
+    !N.isProjectUrl('https://flow.google.com/') && !N.isProjectUrl('https://evil.example/project/abc') && !N.isProjectUrl('not a url'), 0);
+  T('the project id is read from the address', N.projectIdFromUrl('https://flow.google.com/project/06d6b8bf-63e3-4b07') === '06d6b8bf-63e3-4b07', N.projectIdFromUrl('https://flow.google.com/project/06d6b8bf-63e3-4b07'));
+
+  T('quality labels: 1k / "4K Upscaled" / "2 K" are read; "720p", "14K gold", "" are not',
+    N.qualityLabel('1k') === '1K' && N.qualityLabel('4K Upscaled') === '4K' && N.qualityLabel('2 K') === '2K' && N.qualityLabel('720p') === '' && N.qualityLabel('14K gold') === '' && N.qualityLabel('') === '',
+    ['1k', '4K Upscaled', '2 K', '720p', '14K gold'].map(N.qualityLabel));
+  T('1K is not an upscale; 2K and 4K are', !N.isUpscale('1K') && N.isUpscale('2K') && N.isUpscale('4k'), 0);
+
+  T('the file type comes from Flow\'s file name, else from its type, else jpg',
+    N.extensionOf('a_4K.PNG', '') === 'png' && N.extensionOf('a.jpeg', '') === 'jpg' && N.extensionOf('download', 'image/webp') === 'webp' && N.extensionOf('', '') === 'jpg', 0);
+
+  const items = [{ id: 'a', title: 'Cat' }, { id: 'b', title: 'cat' }, { id: 'c', title: '' }, { id: 'd', title: 'Dog: big' }];
+  T('names by title: duplicates (any letter case) get (2); no title gets a number',
+    JSON.stringify(N.buildNames(items, 'title').map(i => i.name)) === JSON.stringify(['Cat', 'cat (2)', 'image 03', 'Dog big']), N.buildNames(items, 'title').map(i => i.name));
+  T('names by number: padded to the size of the whole project; an item keeps its own number',
+    JSON.stringify(N.buildNames([{ id: 'x', title: 'A', number: 7 }, { id: 'y', title: '', number: 120 }], 'number', 120).map(i => i.name)) === JSON.stringify(['007 - A', '120']),
+    N.buildNames([{ id: 'x', title: 'A', number: 7 }, { id: 'y', title: '', number: 120 }], 'number', 120).map(i => i.name));
+  T('building names does not change the list it was given', items[0].name === undefined, items[0]);
+
+  const mine = 'fox';
+  const flowFile = { url: 'blob:https://flow.google.com/50d266ad-9061', referrer: 'https://flow.google.com/', mime: 'image/jpeg', filename: 'x.jpg' };
+  T('a picture handed over by a Flow page is ours', N.isFlowImageDownload(flowFile, mine), 0);
+  T('not ours: another site, a zip from Flow, a download another extension started, a look-alike host',
+    !N.isFlowImageDownload({ url: 'https://example.com/a.jpg', mime: 'image/jpeg' }, mine) &&
+    !N.isFlowImageDownload({ url: 'blob:https://flow.google.com/1', mime: 'application/zip', filename: 'all.zip' }, mine) &&
+    !N.isFlowImageDownload(Object.assign({}, flowFile, { byExtensionId: 'other' }), mine) &&
+    !N.isFlowImageDownload({ url: 'https://flow.google.com.evil.example/a.jpg', mime: 'image/jpeg' }, mine), 0);
+  T('with no type given, the file name decides', N.isFlowImageDownload({ url: 'blob:https://flow.google.com/1', filename: 'C:\\x\\pic.PNG' }, mine) &&
+    !N.isFlowImageDownload({ url: 'blob:https://flow.google.com/1', filename: 'notes.txt' }, mine), 0);
+
+  const run = [{ id: '1a2b3c4d-aaaa-4bbb-8ccc-000000000001', name: 'one' }, { id: 'https://x/y', name: 'two' }];
+  T('a media id written in Flow\'s file name finds its picture; other names find none',
+    N.itemNamedIn('Sunset_over_sea_1A2B3C4D_4K.png', run) === run[0] && N.itemNamedIn('download.png', run) === null && N.itemNamedIn('', run) === null, 0);
+
+  T('files in a folder are compared by name without type and letter case; other files do not count',
+    JSON.stringify(N.folderKeys(['24.25 TP-25.JPG', 'notes.txt', 'b.png'])) === JSON.stringify(['24.25 tp-25', 'b']), N.folderKeys(['24.25 TP-25.JPG', 'notes.txt', 'b.png']));
+  const twice = new Set(N.folderKeys(['Same.jpg', 'Same (2).jpg', 'Solo (1).jpg']));
+  T('"Same (2).jpg" is the second picture called Same; "Solo (1).jpg" is a second copy of Solo: both are found',
+    N.inFolder(twice, ['Same']) && N.inFolder(twice, ['Same (2)']) && N.inFolder(twice, ['Solo']) && !N.inFolder(twice, ['Same (3)']), [...twice]);
+  const keys = new Set(N.folderKeys(['07 - Dog.jpg', 'Cat.png']));
+  T('a picture is "already there" under either naming style', N.inFolder(keys, ['Dog', '07 - Dog']) && N.inFolder(keys, ['cat', '']) && !N.inFolder(keys, ['Bird', '08 - Bird']) && !N.inFolder(new Set(), ['Cat']), 0);
+
+  T('the gap between requests: nothing to wait at first, the rest of the gap later, never negative',
+    N.gapWaitMs(0, 1000, 45000) === 0 && N.gapWaitMs(1000, 11000, 45000) === 35000 && N.gapWaitMs(1000, 99000, 45000) === 0 && N.gapWaitMs(5000, 1000, 45000) === 0, 0);
+} catch (e) { T('naming test threw', false, String((e && e.stack) || e).slice(0, 300)); }
+finish();
+</script>
