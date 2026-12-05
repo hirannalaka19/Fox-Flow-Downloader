@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: FoX version
-      description: Shown on FoX's card in chrome://extensions (for example 2.0.3).
+      description: Shown on FoX's card in chrome://extensions (for example 2.1.0).
     validations:
       required: true
   - type: dropdown
@@ -23,8 +23,8 @@ body:
   - type: input
     id: size
     attributes:
-      label: Size you picked
-      placeholder: 1K, 2K or 4K
+      label: What and size you picked
+      placeholder: "Pictures 2K, Videos 1080p, or Both"
   - type: textarea
     id: what
     attributes:

@@ -45,9 +45,10 @@ server and needs no "debugging" bar.
 
 <table>
   <tr>
-    <td align="center" width="33%"><img src="docs/images/panel-ready.png" alt="After Check: 40 pictures and 6 videos found, Both chosen, 2K for pictures and 1080p for videos" width="100%"><br><sub><b>1. Check.</b> FoX finds every picture and video, previews the file names and greys out sizes your Flow does not offer.</sub></td>
-    <td align="center" width="33%"><img src="docs/images/panel-running.png" alt="Downloading: 29 of 46 saved, waiting for a 1080p video" width="100%"><br><sub><b>2. Download.</b> One file at a time, with live progress and a log.</sub></td>
-    <td align="center" width="33%"><img src="docs/images/panel-done.png" alt="Finished: 42 saved, 4 already saved before, in two folders" width="100%"><br><sub><b>3. Done.</b> Files you already had were skipped.</sub></td>
+    <td align="center" width="25%"><img src="docs/images/panel-ready.png" alt="After Check: 40 pictures and 6 videos found, Both chosen, 2K for pictures and 1080p for videos" width="100%"><br><sub><b>1. Check.</b> FoX finds every picture and video, previews the file names and greys out sizes your Flow does not offer.</sub></td>
+    <td align="center" width="25%"><img src="docs/images/panel-videos.png" alt="Videos only: 6 videos at 1080p upscaled, 2 of 6 saved, waiting for Flow to deliver the third" width="100%"><br><sub><b>2. Videos.</b> Choose <b>Videos</b> and a size: 1080p is upscaled by Flow, then FoX downloads it.</sub></td>
+    <td align="center" width="25%"><img src="docs/images/panel-running.png" alt="Both: 29 of 46 saved, waiting for a 1080p video" width="100%"><br><sub><b>3. Download.</b> Pictures and videos, one file at a time, with live progress and a log.</sub></td>
+    <td align="center" width="25%"><img src="docs/images/panel-done.png" alt="Finished: 42 saved, 4 already saved before, in two folders" width="100%"><br><sub><b>4. Done.</b> One folder per size; files you already had were skipped.</sub></td>
   </tr>
 </table>
 
