@@ -51,10 +51,22 @@
     return p ? p[1] + 'p' : '';
   }
 
-  // The size Flow makes when asked, as opposed to the file as it was generated: 1K for a picture,
-  // 720p for a video. Everything else (2K, 4K, 1080p, a GIF) is made by Flow's servers on request.
+  // The sizes that are always the file as Flow generated it: 1K for a picture, 720p for a video.
+  // Everything else MAY be made by Flow's servers on request (an upscale). Newer models generate
+  // bigger files (Nano Banana 3: 2K), so Flow's own words in its menu decide: see upscaleOf.
   const ORIGINALS = ['1K', '720p'];
   const isUpscale = quality => qualityLabel(quality) !== '' && !ORIGINALS.includes(qualityLabel(quality));
+
+  // Is this size an upscale, by Flow's caption in its Download menu ("2K Original size (2K)",
+  // "4K Upscaled")? Without a caption FoX falls back to isUpscale.
+  function upscaleOf(quality, offered) {
+    const label = qualityLabel(quality);
+    const offer = (offered || []).find(q => q && q.label === label);
+    const caption = String((offer && offer.caption) || '');
+    if (/original/i.test(caption)) return false;
+    if (/upscal/i.test(caption)) return true;
+    return isUpscale(label);
+  }
 
   // fallbackKind: what the file must be when neither its name nor its type says ('video' → mp4)
   function extensionOf(fileName, mime, fallbackKind) {
@@ -185,7 +197,7 @@
   }
 
   root.FOX_NAMING = Object.freeze({
-    sanitizeName, projectIdFromUrl, isProjectUrl, qualityLabel, isUpscale, extensionOf,
+    sanitizeName, projectIdFromUrl, isProjectUrl, qualityLabel, isUpscale, upscaleOf, extensionOf,
     idPrefix, buildNames, mediaSource, mediaKindOf, isFlowMediaDownload, itemNamedIn, fileKey, folderKeys, inFolder, gapWaitMs, VIDEO_EXT_RE
   });
 })(typeof self !== 'undefined' ? self : this);

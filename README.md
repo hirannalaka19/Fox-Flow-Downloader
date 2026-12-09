@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>Save the pictures and videos of a Google Flow project in one go: pictures at 1K, 2K or 4K, videos at 720p, 1080p or 4K, named by their Flow title, numbered in the order they were made, and never downloaded twice.</b>
+  <b>Save the pictures and videos of a Google Flow project in one go: pictures at 1K, 2K, 4K or 8K, videos at 720p, 1080p or 4K, named by their Flow title, numbered in the order they were made, and never downloaded twice.</b>
 </p>
 
 ---
@@ -56,8 +56,10 @@ server and needs no "debugging" bar.
 
 - **Every picture and video of a project.** FoX scrolls through the whole project once, including
   the older ones Flow loads only when you reach the bottom, and tells you how many of each it found.
-- **Pictures, videos or both.** Pictures at **1K, 2K or 4K**, videos at **720p, 1080p or 4K**. 1K and
-  720p are the files exactly as Flow made them; the bigger sizes are upscaled by Flow when you ask.
+- **Pictures, videos or both.** Pictures at **1K, 2K, 4K or 8K**, videos at **720p, 1080p or 4K**.
+  FoX reads Flow's own menu: a size marked **Original size** is the file exactly as Flow made it and
+  downloads at once. Pictures made with **Nano Banana 3** are 2K originals, so 2K needs no upscale.
+  A size marked **Upscaled** is made by Flow when you ask, and FoX paces those.
   Videos start at **1080p**: Flow upscales each one and FoX downloads it.
   FoX shows only the sizes your Flow offers.
 - **Useful file names.** Each file is named after its Flow title (`Lighthouse at dawn over a calm sea.jpg`),
@@ -116,8 +118,8 @@ FoX is not in the Chrome Web Store. You install it once from this page:
 
 | Size | What it is | Speed |
 | --- | --- | --- |
-| **1K** picture | The original picture, as Flow made it. Free. | About 1 second each |
-| **2K / 4K** picture | Upscaled by Flow's servers when you ask. | One every 45 seconds (40 pictures ≈ 30 min) |
+| **1K** or **2K** picture marked **Original size** | The picture as Flow made it (Nano Banana 3 makes 2K). Free. | About 1 second each |
+| **2K / 4K / 8K** picture marked **Upscaled** | Upscaled by Flow's servers when you ask. | One every 45 seconds (40 pictures ≈ 30 min) |
 | **720p** video | The original video, as Flow made it. Free. | A few seconds each |
 | **1080p / 4K** video | Upscaled by Flow's servers when you ask. | Flow may take several minutes per video; FoX waits up to 10 minutes (15 for 4K) |
 
@@ -199,8 +201,16 @@ Yes. FoX downloads every picture and video in the project, whoever made it.
 **Why are my file names cut off?**
 Flow gives each picture and video a short title, the first words of its prompt. FoX uses that title as it is.
 
-**Why is 4K (or 2K, or 1080p) greyed out?**
+**Why is 4K (or 8K, or 1080p) greyed out?**
 Because Flow's own menu has it switched off for your account. FoX shows what Flow offers.
+
+**Why is 1K greyed out?**
+Pictures made with Nano Banana 3 are generated at 2K, so Flow's menu starts at 2K ("Original size").
+Pick 2K: it downloads at once, without an upscale.
+
+**My project has older pictures and Nano Banana 3 pictures. Does 2K work for both?**
+Yes. FoX reads each picture's menu: the new ones download at once, the older ones (made at 1K) are
+upscaled to 2K by Flow, one every 45 seconds.
 
 **Why is a 1080p video so slow?**
 Flow makes the bigger video only when you ask for it, and that can take minutes. FoX waits for it

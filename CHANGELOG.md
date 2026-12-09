@@ -2,6 +2,19 @@
 
 All notable changes to FoX Flow Downloader. Dates are in the format YYYY-MM-DD.
 
+## [2.2.0] - 2026-12-09
+
+### Changed
+- **Pictures made at 2K (Nano Banana 3) download at once.** FoX now reads Flow's own words in its
+  Download menu: a size marked "Original size" (2K for Nano Banana 3, 1K for older models) is the
+  file as Flow made it, with no upscale and no 45-second wait. Only sizes marked "Upscaled" are paced.
+- The size buttons say "original" or "upscaled" as Flow's menu does.
+- In a project with older and newer pictures, FoX checks each picture's menu as it presses it: an
+  older picture whose 2K is an upscale is still paced like one.
+
+### Added
+- **8K** pictures, where Flow offers them (greyed out when your plan does not include it).
+
 ## [2.1.0] - 2026-12-05
 
 ### Added

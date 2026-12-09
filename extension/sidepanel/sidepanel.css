@@ -64,6 +64,7 @@ h2 { font-size: 13px; margin: 0 0 10px; display: flex; align-items: center; gap:
 .names { margin: 8px 0 0; padding: 8px 10px; list-style: none; background: var(--bg); border-radius: 8px; font: 12px/1.5 Consolas, ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
 
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#quality { grid-template-columns: repeat(4, 1fr); }
 .seg button {
   padding: 8px 4px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2);
   color: var(--text); cursor: pointer; display: grid; gap: 1px; font: inherit;

@@ -141,7 +141,7 @@ try:
       fns: ['handleCheck','handleStart','handleStop','handleResolveFolder','pageCall','downloadItem','waitUntilAllowed'].filter(n => typeof self[n] !== 'function'),
       panel: typeof chrome.sidePanel, power: typeof (chrome.power && chrome.power.requestKeepAwake) }); })()"""))
     print(json.dumps(d))
-    T('the service worker starts (version 2.1.0, downloader build)', d['version'] == '2.1.0' and 'downloader' in d['build'] and d['status'] == 'idle', d)
+    T('the service worker starts (version 2.2.0, downloader build)', d['version'] == '2.2.0' and 'downloader' in d['build'] and d['status'] == 'idle', d)
     T('importScripts loaded the naming and claim files in the real worker', d['naming'] == 'function' and d['claim'] == 'function' and d['fns'] == [], d)
     T('no debugger, no notifications, no content scripts: only what a downloader needs',
       sorted(d['perms']) == ['downloads', 'power', 'scripting', 'sidePanel', 'storage'] and d['power'] == 'function', d['perms'])
@@ -171,7 +171,7 @@ try:
         if panel['ready'] == 'complete' and panel['note']: break
         time.sleep(0.25)
     print(json.dumps(panel, ensure_ascii=False))
-    T('the real side panel opens: three sizes, a Download button, no Flow tab yet', panel['qualities'] == ['1K', '2K', '4K'] and panel['start'].startswith('Download') and 'Open a Flow project' in panel['tab'], panel)
+    T('the real side panel opens: four picture sizes (1K to 8K), a Download button, no Flow tab yet', panel['qualities'] == ['1K', '2K', '4K', '8K'] and panel['start'].startswith('Download') and 'Open a Flow project' in panel['tab'], panel)
     T('the folder window is available in the side panel', panel['picker'] == 'function', panel['picker'])
     T('the side panel has no script errors', errors == [], errors)
 

@@ -44,9 +44,9 @@ function saveSettings() {
 // Pictures and videos have their own sizes, settings and offers.
 const SIZE_ROWS = {
   image: { row: 'image-sizes', seg: 'quality', note: 'quality-note', attr: 'quality', setting: 'quality', offered: 'offered',
-           one: 'picture', many: 'pictures', original: '1K is the picture as Flow made it. It downloads fast and costs nothing.' },
+           one: 'picture', many: 'pictures' },
   video: { row: 'video-sizes', seg: 'video-quality', note: 'video-quality-note', attr: 'vquality', setting: 'videoQuality', offered: 'offeredVideo',
-           one: 'video', many: 'videos', original: '720p is the video as Flow made it. It downloads fast and costs nothing.' }
+           one: 'video', many: 'videos' }
 };
 
 const scanOf = () => (state && state.scan) || null;
@@ -104,6 +104,7 @@ function renderSizeRow(kind) {
     button.classList.toggle('off', unavailable);
     button.setAttribute('aria-checked', String(chosen === label));
     button.title = unavailable ? 'Flow does not offer ' + label + ' on your plan' : '';
+    button.querySelector('span').textContent = naming.upscaleOf(label, offered) ? 'upscaled' : 'original';   // as Flow's menu says
   }
   const note = $(meta.note);
   const offer = offerOf(kind, chosen);
@@ -112,14 +113,15 @@ function renderSizeRow(kind) {
   if (offered.length && (!offer || offer.disabled || offer.upsell)) {
     note.textContent = chosen + ' is greyed out in Flow\'s own menu: your Flow plan does not include it. Pick another size.';
     note.className = 'note warn';
-  } else if (naming.isUpscale(chosen)) {
+  } else if (naming.upscaleOf(chosen, offered)) {
     const minutes = count ? Math.max(1, Math.round(count * UPSCALE_GAP_S / 60)) : 0;
     note.textContent = chosen + ' is made by Flow\'s servers, so FoX asks for one ' + meta.one + ' every ' + UPSCALE_GAP_S + ' seconds' +
       (kind === 'video' ? ' at most, and Flow may take several minutes to make each one.'
                         : (minutes ? ' (' + count + ' ' + meta.many + ': about ' + minutes + ' min)' : '') + '. Faster than that, Flow stops delivering.') +
       (offer && offer.credits ? ' Flow says each one costs ' + offer.credits + ' credits.' : '');
   } else {
-    note.textContent = meta.original;
+    note.textContent = chosen + ' is the ' + meta.one + ' as Flow made it (Flow\'s menu says "Original size"). It downloads fast and costs nothing.' +
+      (naming.isUpscale(chosen) ? ' Older ' + meta.many + ' made smaller are upscaled by Flow; FoX asks for those one every ' + UPSCALE_GAP_S + ' seconds.' : '');
   }
 }
 

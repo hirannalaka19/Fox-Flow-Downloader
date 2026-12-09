@@ -147,6 +147,19 @@ frame.addEventListener('load', async () => {
       !$('kind-note').hidden && /no videos/.test($('kind-note').textContent) && !$('image-sizes').hidden && $('video-sizes').hidden, [$('kind-note').textContent]);
     kindBtn('image').click(); await pause(40);
 
+    // Nano Banana 3: Flow's menu says "2K Original size (2K)", no 1K; 4K and 8K upscaled and greyed out
+    await push(baseState({ scan: scanOf(11, [{ label: '2K', caption: 'Original size (2K)' }, { label: '4K', caption: 'Upscaled', disabled: true }, { label: '8K', caption: 'Upscaled', disabled: true }]) }));
+    q('2K').click(); await pause(40);
+    const sub = l => q(l).querySelector('span').textContent;
+    T('2K made by Flow at 2K: its button says "original", 1K is greyed out (Flow does not offer it), 4K and 8K greyed out',
+      sub('2K') === 'original' && q('1K').disabled && q('4K').disabled && q('8K').disabled && sub('8K') === 'upscaled' && !q('2K').disabled,
+      [sub('2K'), q('1K').disabled, q('4K').disabled, q('8K').disabled]);
+    T('…and the note says it downloads fast, without the 45 s wait', /as Flow made it/.test($('quality-note').textContent) && !/about \d+ min/.test($('quality-note').textContent) &&
+      $('start').textContent === 'Download 11 pictures at 2K', [$('quality-note').textContent, $('start').textContent]);
+    await push(baseState({ scan: scanOf(40, [{ label: '1K', caption: 'Original size' }, { label: '2K', caption: 'Upscaled' }]) }));
+    T('the older menu: 2K says "upscaled" again and the note counts the minutes', sub('2K') === 'upscaled' && sub('1K') === 'original' && /about 30 min/.test($('quality-note').textContent),
+      [sub('2K'), $('quality-note').textContent]);
+
     const fullLog = n => Array.from({ length: 300 }, (_, i) => ({ t: 1000 + i + n, kind: 'ok', msg: 'line ' + (i + n) }));
     await push(baseState({ log: fullLog(0) }));
     await push(baseState({ log: fullLog(5) }));

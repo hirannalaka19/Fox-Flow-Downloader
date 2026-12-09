@@ -266,6 +266,25 @@ const logHas = text => view.log.some(e => e.msg.indexOf(text) >= 0);
     reply = await handleCheck({ tabId: 1 });
     T('V: a stopped check says it was stopped', !reply.ok && /stopped/.test(reply.error) && view.status === 'idle', reply);
 
+    // N. Nano Banana 3: Flow makes the pictures at 2K ("2K Original size (2K)"): no upscale, no 45 s wait
+    const NB3 = [{ label: '2K', caption: 'Original size (2K)' }, { label: '4K', caption: 'Upscaled', disabled: true }, { label: '8K', caption: 'Upscaled', disabled: true }];
+    await fresh(makeFlow(6, { offered: NB3, behave: () => ({ after: 1000 }) }));
+    pace = Object.assign({}, pace, { lastUpscaleAt: Date.now() - 5 * MIN });
+    reply = await go({ quality: '2K' });
+    const nbGaps = flow.requests.slice(1).map((r, i) => r.at - flow.requests[i].at);
+    T('N: pictures Flow made at 2K are downloaded one after another, without the 45 s wait of an upscale',
+      reply.ok && view.saved === 6 && flow.requests.length === 6 && nbGaps.every(g => g < 15000) && named().every(n => n.startsWith('FoX Flow/My Project 2K/')), [reply, view.saved, nbGaps]);
+    T('N: …and they count as originals, not upscales', pace.lastUpscaleAt < Date.now() - 4 * MIN && pace.lastOriginalAt > Date.now() - MIN, pace);
+
+    // N2. a project with older pictures (made at 1K: their 2K is "Upscaled") and newer ones (2K original)
+    await fresh(makeFlow(5, { offered: NB3, behave: () => ({ after: 1000 }),
+                              captionOf: (id, q) => (id === UUID(2) || id === UUID(3) ? 'Upscaled' : 'Original size (2K)') }));
+    reply = await go({ quality: '2K' });
+    const at = n => flow.requests.find(r => r.id === UUID(n)).at;
+    T('N2: all 5 are saved at 2K', view.saved === 5 && view.failed === 0 && flow.requests.every(r => r.quality === '2K'), [view.saved, view.failures]);
+    T('N2: the picture after an older one\'s upscale waits 45 s; the next upscale too', at(3) - at(2) >= 45000 && at(4) - at(3) >= 45000, [at(2), at(3), at(4)]);
+    T('N2: before any upscale, 2K originals go one after another', at(2) - at(1) < 15000, at(2) - at(1));
+
     // W. videos ──────────────────────────────────────────────────────────────────────────
     await fresh(makeFlow(4, { videos: 2, behave: () => ({ after: 30000 }) }));
     reply = await go({ kinds: 'video', videoQuality: '1080p', naming: 'number' });

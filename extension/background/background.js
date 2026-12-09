@@ -7,12 +7,12 @@
 'use strict';
 importScripts('../shared/naming.js', 'claim.js');
 
-const BUILD = 'downloader-v210';
+const BUILD = 'downloader-v220';
 const naming = self.FOX_NAMING;
 
 const CFG = Object.freeze({
-  GAP_ORIGINAL_MS: 1500,            // between two originals (1K picture, 720p video)
-  // Between two upscaled files (2K / 4K pictures, 1080p / 4K videos), start to start. Every upscale
+  GAP_ORIGINAL_MS: 1500,            // between two originals ("Original size" in Flow's menu: 1K or 2K picture, 720p video)
+  // Between two upscaled files ("Upscaled" in Flow's menu), start to start. Every upscale
   // is a request to Flow's servers: on 2026-12-04, 14 of them in 4 minutes ended with Flow no
   // longer delivering.
   GAP_UPSCALE_MS: 45000,
@@ -365,23 +365,34 @@ async function waitForFile(r, item, timeoutMs, noticesBefore) {
   return FOX_CLAIM.result(item.id) || { ok: false, code: 'timeout' };
 }
 
-async function stampRequest(upscale) {
-  pace = Object.assign({}, pace, upscale ? { lastUpscaleAt: Date.now() } : { lastOriginalAt: Date.now() });
+async function stampRequest(upscale, at, before) {
+  pace = Object.assign({}, pace, before || {}, upscale ? { lastUpscaleAt: at } : { lastOriginalAt: at });
   await savePace();
 }
 
+// Was the size FoX just pressed an upscale? Flow's caption on the entry says ("Original size" /
+// "Upscaled"); a picture made by an older model may need an upscale where a newer one does not.
+const pressedUpscale = (res, item) => (res && res.caption ? naming.upscaleOf(item.quality, [{ label: item.quality, caption: res.caption }]) : expectUpscale(item));
+// What FoX expects before it opens the menu: what Check read from Flow's menu.
+const expectUpscale = item => (typeof item.upscale === 'boolean' ? item.upscale : naming.isUpscale(item.quality));
+
 // Returns { saved, path, downloadId } | { failed } | { fatal } | { stopped }.
 async function downloadItem(r, item) {
-  const upscale = naming.isUpscale(item.quality);
+  let upscale = expectUpscale(item);
   const timeoutMs = timeoutFor(item);
   for (let attempt = 1; attempt <= 2; attempt++) {
     if (r.stop) { FOX_CLAIM.disarm(); return { stopped: true }; }   // also after the pause before a second try
     const noticesBefore = await noticesOf(r.tabId);
     FOX_CLAIM.arm(item);
-    await stampRequest(upscale);
+    const askedAt = Date.now(), paceBefore = { lastUpscaleAt: pace.lastUpscaleAt, lastOriginalAt: pace.lastOriginalAt };
+    await stampRequest(upscale, askedAt);
     setView({ current: { name: item.name, phase: attempt === 1 ? 'asking' : 'asking again', since: Date.now() } });
     const res = await pageCall(r.tabId, 'request', { id: item.id, top: item.top, quality: item.quality, structured: r.structured,
                                                       maxCredits: r.maxCredits[kindOf(item)] || 0 });
+    if (res && res.ok && pressedUpscale(res, item) !== upscale) {   // Flow's menu said otherwise for this one
+      upscale = !upscale;
+      await stampRequest(upscale, askedAt, paceBefore);
+    }
     if (!res || !res.ok) {
       FOX_CLAIM.disarm();
       const verdict = menuVerdict(res, item);
@@ -430,9 +441,12 @@ async function waitUntilAllowed(r, item) {
     if (r.stop) return false;
     const now = Date.now();
     if (pace.restUntil > now) { setWait('rest', pace.restUntil); await sleepAlive(1000); continue; }
-    const upscale = naming.isUpscale(item.quality);
-    const gap = naming.gapWaitMs(upscale ? pace.lastUpscaleAt : pace.lastOriginalAt, now,
-                                 upscale ? CFG.GAP_UPSCALE_MS : CFG.GAP_ORIGINAL_MS);
+    const upscale = expectUpscale(item);
+    // A size Flow called "Original size" at Check may still be an upscale for an older picture of
+    // the project (made at 1K): such a size also keeps its distance from the last real upscale.
+    const mayUpscale = upscale || naming.isUpscale(item.quality);
+    const gap = Math.max(upscale ? 0 : naming.gapWaitMs(pace.lastOriginalAt, now, CFG.GAP_ORIGINAL_MS),
+                         mayUpscale ? naming.gapWaitMs(pace.lastUpscaleAt, now, CFG.GAP_UPSCALE_MS) : 0);
     const hold = Math.max(gap, (r.holdUntil || 0) - now);
     if (hold > 0) { setWait('gap', now + hold); await sleepAlive(Math.min(hold, 1000)); continue; }
     const page = await pageCall(r.tabId, 'state');
@@ -599,7 +613,8 @@ async function prepareAndStart(msg) {
     const own = chosen.filter(item => item.kind === kind);
     const total = scan.items.filter(item => item.kind === kind).length;
     const folder = haveFolder || defaultFolder(scan.name, qualityOf[kind]);
-    for (const item of naming.buildNames(own, mode, total)) named.set(item.id, Object.assign({}, item, { quality: qualityOf[kind], folder }));
+    const upscale = naming.upscaleOf(qualityOf[kind], offeredFor(scan, kind));   // by Flow's menu at Check
+    for (const item of naming.buildNames(own, mode, total)) named.set(item.id, Object.assign({}, item, { quality: qualityOf[kind], folder, upscale }));
     // the same files under the other naming style (to recognise them in the user's folder)
     for (const item of naming.buildNames(own, mode === 'number' ? 'title' : 'number', total)) otherNames[item.id] = item.name;
   }

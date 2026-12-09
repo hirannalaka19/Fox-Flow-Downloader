@@ -106,7 +106,10 @@ function makeFlow(count, options) {
       }, extra));
       if (what.after != null) setTimeout(() => hand({ interrupt: !!what.interrupt }), what.after);
       if (what.twice) setTimeout(() => hand({}), what.after + 100);   // Flow answers one request with two files
-      return { ok: true, label: arg.quality, offered };
+      // like Flow: the caption of the size pressed ("Original size (2K)", "Upscaled"); one picture may differ (o.captionOf)
+      const pressed = offered.find(q => q.label === arg.quality) || {};
+      const caption = o.captionOf ? o.captionOf(arg.id, arg.quality) : pressed.caption;
+      return { ok: true, label: arg.quality, caption: caption || '', offered };
     }
   };
   return flow;

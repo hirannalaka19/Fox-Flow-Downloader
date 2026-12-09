@@ -49,6 +49,13 @@ try {
     N.mediaKindOf({ mime: 'video/mp4' }) === 'video' && N.mediaKindOf({ mime: '', filename: 'a.PNG' }) === 'image' &&
     N.mediaKindOf({ mime: 'application/octet-stream', filename: 'download' }) === 'blank' && N.mediaKindOf({ mime: '', filename: 'notes.txt' }) === '' &&
     N.mediaKindOf({ mime: 'application/zip', filename: 'all' }) === '', 0);
+  const NB3 = [{ label: '2K', caption: 'Original size (2K)' }, { label: '4K', caption: 'Upscaled' }, { label: '8K', caption: 'Upscaled' }];
+  T('Flow\'s words decide: "2K Original size (2K)" (Nano Banana 3) is not an upscale; 4K and 8K "Upscaled" are',
+    N.upscaleOf('2K', NB3) === false && N.upscaleOf('4K', NB3) === true && N.upscaleOf('8K', NB3) === true, 0);
+  T('the older menu: 1K "Original size" is not an upscale, 2K "Upscaled" is', N.upscaleOf('1K', [{ label: '1K', caption: 'Original size' }]) === false &&
+    N.upscaleOf('2K', [{ label: '1K', caption: 'Original size' }, { label: '2K', caption: 'Upscaled' }]) === true, 0);
+  T('without Flow\'s words: 1K and 720p are originals, the rest upscales', N.upscaleOf('1K', []) === false && N.upscaleOf('720p') === false &&
+    N.upscaleOf('2K', [{ label: '2K', caption: '' }]) === true && N.upscaleOf('1080p', null) === true && N.qualityLabel('8K Upscaled') === '8K', 0);
   T('a file without type or name gets .mp4 when it is a video\'s file', N.extensionOf('download', '', 'video') === 'mp4' && N.extensionOf('download', '', 'image') === 'jpg', 0);
 
   const mine = 'fox';
